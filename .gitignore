@@ -7,3 +7,4 @@ export_presets.cfg
 # OS / editor
 .DS_Store
 *.tmp
+node_modules/

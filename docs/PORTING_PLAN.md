@@ -8,7 +8,7 @@ first, then `AGENTS.md` for working rules.
 Port **APEX ROADS**, a single-file browser game (`reference/car.html`, ~9,400
 lines, Three.js 0.174 + Web Audio), to **Godot 4** (developed on 4.7.2,
 Forward+, GDScript). It's a 3D driving simulator: 12 real-spec cars, 4 biomes,
-4 times of day, an endless procedurally generated winding road, a custom
+4 times of day, an endless procedurally generated winding road (replaced in this port by the real Buddh circuit, see stage 2), a custom
 (non-rigid-body) vehicle physics model, synthesized engine sound and a
 glass-style HUD.
 
@@ -20,11 +20,15 @@ Work is split into 6 stages. Each stage must end in a runnable, committed game.
 | Stage | Scope | Status |
 |---|---|---|
 | 1 | One car on a flat road: physics, camera, input, minimal HUD | **Done** |
-| 2 | Endless procedural road + terrain (one biome), autopilot | Todo |
-| 3 | Time-of-day presets, the other 3 biomes, ocean, foliage | Todo |
-| 4 | Engine audio synthesis, skid marks, particles | Todo |
-| 5 | Full HUD, splash/garage menus, all 12 cars, real car bodies | Todo |
-| 6 | Polish: touch controls, pause, settings, export builds | Todo |
+| 2 | **Changed scope:** the real Buddh International Circuit (closed loop, lap timing, minimap) instead of the endless road | **Done** (autopilot not ported yet) |
+| 3 | Time-of-day presets, the other 3 biomes, ocean, foliage | **Partly done:** 4 times of day, sky shader and street lamps (`time_of_day.gd`, `street_lights.gd`); trees, fence, grandstands, pit complex, hills and photo textures (`scenery.gd`, `shaders/surface_common.gdshaderinc`); other biomes and ocean are not |
+| 4 | Engine audio synthesis, skid marks, particles | **Partly done:** engine audio, wall-impact sparks and tyre smoke are in; skid marks are not |
+| 5 | Full HUD, splash/garage menus, all 12 cars, real car bodies | **Partly done:** the default car is now an F1 RB22 (`f1_car_builder.gd`), with G-meter, AUTO/MANUAL, shift lights and a race start; garage and the other 11 cars are not |
+| 6 | Polish: touch controls, pause, settings, export builds | **Partly done:** setup screen, pause menu, quit, saved settings (`game_menus.gd`, `game_settings.gd`); touch controls and export builds are not |
+
+> **Divergence from the original:** the default car is a Red Bull RB22 (2026 F1), built for this
+> port, and the game starts with an F1 style grid start. See [`F1_NOTES.md`](F1_NOTES.md). The
+> GT3 RS is kept (it reproduces the original's numbers) and is what the physics comparison uses.
 
 ## 2. Repository map
 
@@ -37,15 +41,28 @@ scripts/
   car_spec.gd              CarSpec resource (one car's data)
   car_database.gd          CarDatabase.all(): currently only the GT3 RS
   car_model.gd             PLACEHOLDER box car (pitch/roll/heave, wheel spin/steer)
-  flat_road.gd             stage-1 test track, implements the "world interface"
+  flat_road.gd             stage-1 test track (still used by tests/physics_smoke.gd)
+  circuit_world.gd         stage-2 Buddh circuit, implements the "world interface"
+  circuit_visuals.gd       road/kerb/gravel/wall meshes, start gantry, ground plane
+  track_data.gd            lat/lon polyline -> smooth closed loop of 6 m road nodes
+  lap_timer.gd             lap/best/last timing from arc length
+  engine_synth.gd          stage-4 engine sound model + DSP (port of EngineAudioSystem), no device code
+  engine_audio.gd          Node: runs the synth on a thread, feeds an AudioStreamGenerator
+  biquad.gd                Web Audio-compatible biquad filter used by the synth
   road_projection.gd       RoadProjection: what a road reports about a position
-  camera_controller.gd     Chase / Cockpit / Hood / Bumper / Orbit
+  camera_controller.gd     Chase / T-Cam / T-Cam Rear / Helmet / Halo / Nose / Shoulder / Orbit
   input_manager.gd         keyboard + gamepad, actions registered in code
   hud.gd                   minimal HUD
-shaders/road_ground.gdshader   asphalt/markings/shoulder/grass from WORLD position
+data/buddh_centerline.json circuit centre line from OpenStreetMap (ODbL)
+tools/fetch_buddh.js       regenerates that file (node; needs network unless given a saved response)
+shaders/road_ground.gdshader   flat-road asphalt/markings/grass from WORLD position
+shaders/circuit_*.gdshader     circuit surfaces (UV-based ribbon) and ground
 tests/
   physics_smoke.gd         headless Godot physics check
+  circuit_test.gd          circuit geometry, projection, lap timing, a driven lap
+  audio_test.gd            engine audio checks (pitch, levels, events, CPU); can write a demo WAV
   reference/compare_physics.js   runs the ORIGINAL JS physics for comparison
+  reference/*audio*              render the ORIGINAL engine audio offline and diff its spectrum against the port
 reference/car.html         the original game. Source of truth.
 ```
 
@@ -90,7 +107,7 @@ differently.
 `RoadProjection` fields: `node_idx, lat_offset (+ = right), ground_y, up, right,
 tangent, curvature, lat_slope, has_left_rail, has_right_rail`.
 
-`FlatRoad` (stage 1) and the stage-2 endless road implement the same interface,
+`FlatRoad` (stage 1) and `CircuitWorld` (stage 2) implement the same interface,
 so physics, camera and HUD don't change when the road is swapped. The autopilot
 (stage 2) additionally needs `world.nodes` (see §6, stage 2).
 
@@ -135,46 +152,114 @@ speed to standstill, and an identical 2 s left-corner result, matching the JS
 Known gaps carried forward: autopilot, any audio, skid marks, particles, real
 car body, full HUD.
 
-### Stage 2: endless road and terrain (one biome: Alpine Pass)
+### Stage 2: Buddh International Circuit (scope changed from the endless road)
 
-Port `EndlessWorld` (original ~5445-6635) minus sky/ocean/atmosphere (stage 3):
+Decision (by the project owner): instead of porting the procedural `EndlessWorld`,
+stage 2 builds a real, closed circuit, the Buddh International Circuit (Greater
+Noida, India; 5.125 km, 16 corners). This is a deliberate departure from the
+original, which has no fixed track. The endless road can still be added later
+as a second "world" behind the same interface (see section 4).
 
-1. **Road node generation**: `ensureNodesUpTo`, `computeYawAtS`,
-   `computeElevationAtS`. Nodes every `DS = 6.0` m. Each node:
-   `index, s, pos, yaw, curvature, bank, slope, tangent, right, macroRight, up,
-   hasLeftRail, hasRightRail`. Use a small `RoadNode` RefCounted class.
-   Generation is deterministic (seeded noise); port `hash2 / noise2D / fbm2D` exactly.
-2. **Terrain/road mesh chunks**: `sampleTerrainPoint`, `buildChunk`. A chunk is
-   `CHUNK_NODES = 12` nodes; keep `AHEAD_CHUNKS = 18` ahead and
-   `BEHIND_CHUNKS = 4` behind (`updateChunks`, `disposeChunk`). Build with
-   `ArrayMesh`/`SurfaceTool` (road ribbon, shoulders, terrain skirt, cliffs, rails).
-   Vertex colours encode grass/rock/peak blending. Use a shader or vertex-colour
-   material. Trees via `MultiMeshInstance3D`.
-3. **Collider lists** per chunk, and `get_nearby_colliders(node_idx)` which
-   returns chunks `centre-1 .. centre+1` (see original ~6436).
-4. **`project_onto_road`** (original ~6510): nearest node search with hint
-   index, lateral offset, ground height, up/right/tangent, curvature,
-   `lat_slope`, rails. Must be **fast** (called 2-3 times per physics step at
-   120 Hz). Return a fresh `RoadProjection` or reuse an instance; either is fine.
-5. **Swap `FlatRoad` for `EndlessWorld`** in `main.gd`; keep `ROAD_HALF = 6.6`.
-   Add `placeCarOnRoad(nodeIdx = 6)` equivalent for reset and start.
-6. **Autopilot ("Zen Cruise", key P)**: port the block inside the original
-   `step()` marked `ZEN CRUISE AUTOPILOT` (look-ahead nodes, desired yaw, target
-   speed from curvature, normal/aggressive modes). Add `auto_pilot` and
-   `auto_pilot_mode` to `vehicle_physics.gd`. Re-add the commented hook (search
-   `Zen Cruise` in `vehicle_physics.gd`).
-7. Road surface texture: port `createRoadTexture` / `createRoadRoughnessTexture`
-   (or extend the existing world-space shader) plus the chevron sign texture.
+Built:
 
-Acceptance: drive 10+ km without a visible seam, pop-in gap or hitch; the car
-follows the road height and banking; rails and cliffs stop the car; boulders
-and trees collide; autopilot completes a lap of ~5 km without leaving the road;
-`compare_physics.js` numbers still match on a flat stretch.
+- `tools/fetch_buddh.js` pulls the circuit's `highway=raceway` ways from
+  OpenStreetMap, chains them into one loop in the direction of travel and writes
+  `data/buddh_centerline.json` (166 lat/lon points). Data (c) OpenStreetMap
+  contributors, ODbL. The tool takes a saved Overpass response as an argument,
+  so the file can be rebuilt offline.
+- `scripts/track_data.gd` (`TrackData`): lat/lon to local metres (x east,
+  z = -north), centripetal Catmull-Rom, light smoothing, resample to ~6 m nodes
+  (the original's `DS`). Gives per-node position, yaw and curvature
+  (positive = left). 854 nodes, 5120 m, tightest corner about 15 m radius.
+- `scripts/circuit_world.gd` (`CircuitWorld`): the world interface
+  (`ROAD_HALF = 6.6`, `project_onto_road`, `get_nearby_colliders`). Projection
+  searches +/-16 nodes around the hint (wrapping the loop), falls back to every
+  node after a teleport, then refines on the two touching segments.
+  `RoadProjection` gained an `s` field (arc length) for lap timing and the map.
+- `scripts/circuit_visuals.gd` (`CircuitVisuals`) plus `shaders/circuit_road.gdshader`
+  and `circuit_ground.gdshader`: asphalt ribbon with edge lines and a chequered
+  start line, red/white kerbs on corners tighter than 260 m, gravel run-off to
+  9 m, red/white barrier walls at 11 m, a start gantry and a grass ground plane
+  that follows the car.
+- `scripts/lap_timer.gd` (`LapTimer`) and HUD additions: lap, current, last and
+  best time, and a north-up minimap with the start line and the car.
+- The start/finish line is 400 m before Turn 1 (`LINE_BEFORE_TURN1`); the car
+  starts 12 m behind it on the grid. Key R returns to the grid.
 
-Gotchas: float precision far from origin (original recentres nothing, 10 km is
-fine in float32 but watch the shader's `mod(z, 12)`); chunk building cost per
-frame (spread over frames or use a `WorkerThreadPool`); `ArrayMesh` winding is
-clockwise-front in Godot.
+How the physics sees the track: no rails (`has_*_rail = false`), so the physics
+clamps the car at `ROAD_HALF + 3.4 = 10.0 m` and the visible wall sits at 11 m.
+`vehicle_physics.gd` is untouched.
+
+Not done / known gaps:
+
+- **Flat ground.** OSM has no elevation. The real circuit has gentle relief
+  (a few metres); add a height profile to `data/` and feed `ground_y`, `up`
+  and `lat_slope` from it.
+- No grandstands, trees, tyre stacks or pit lane; the wall is a plain barrier.
+  `get_nearby_colliders` returns an empty list.
+- Autopilot ("Zen Cruise", key P) is not ported. `tests/circuit_test.gd` has a
+  small look-ahead driver that could be the starting point.
+- Track width is the original's 13.2 m (`ROAD_HALF = 6.6`); the real circuit
+  is about 15 m.
+- `data/*.json` is not a Godot resource: add it to the export include filter
+  in stage 6.
+
+Verified: `godot --headless --path . --script res://tests/circuit_test.gd`
+(lap length, clearance between distant sections, projection round-trips, lap
+timing, and a full timed lap by a look-ahead driver with no collisions).
+
+### Stage 4 (partly done): engine audio
+
+Done so far: the procedural engine sound, ported from `EngineAudioSystem`
+(original ~2668-3550). Skid marks and particles (and wiring the `flame` signal to
+visible exhaust flames) are still to do.
+
+- `scripts/engine_synth.gd` (`EngineSynth`) holds the whole model and the DSP, with
+  no audio-device code: `update(physics, dt)` turns vehicle state into target
+  parameters (call it every frame, from the game thread) and `render_block()`
+  returns the next 128 mono samples (from the audio thread). It is built from the
+  same graph as the Web Audio original: 4 harmonic oscillators (A, detuned B, sub,
+  intake) plus a pulse-AM noise "rasp", a tanh waveshaper, a load low-pass, 3
+  formant peaks, DC high-pass, cabin low-pass, compressor, bass/treble shelves;
+  plus turbo whistle, gear whine, tyre squeal, rumble strip/gravel and wind; and
+  one-shot voices for exhaust pops, shift clunk, blow-off valve (hiss and flutter),
+  collision and the starter motor. Parameters glide like `setTargetAtTime`.
+- `scripts/biquad.gd` uses the Web Audio biquad formulas (for lowpass/highpass the
+  `q` is in dB, as there).
+- `scripts/engine_audio.gd` (`EngineAudio`) renders on a worker thread into an
+  `AudioStreamGenerator`, keeping ~50 ms buffered. It is skipped in `--headless`.
+- Per-car data is `CarSpec.audio` (the original's `audio` table, in snake_case);
+  turbo cars also use the `whistle_*` and `bov_type` keys of `CarSpec.turbo`. Only the
+  GT3 RS exists so far, so everything turbo/BOV-related is implemented and unit
+  tested through the synth but not yet heard on a real car.
+- Hooks: `VehiclePhysics` signals `shift_bang`, `exhaust_pop`, `collision` call the
+  synth's `trigger_*`; the camera mode sets `cabin_mode` (Cockpit muffles); V cycles
+  the exhaust preset, N mutes. `EngineSynth.flame` is emitted for pops that should
+  flash (limiter bounce, lift-off crackle) and is not connected to anything yet.
+- Cost: about 10% of one core (`audio_test.gd` prints it).
+
+How it was checked against the original: `tests/reference/render_original_audio.mjs`
+extracts `EngineAudioSystem` from `car.html` and renders it offline with the
+`node-web-audio-api` package (not a project dependency; see the script header);
+`render_port_audio.gd` renders the port for the same 8 steady states (idle, 3000,
+6000, 9000 rpm, coasting, tyre squeal, gravel, wind) and `compare_audio.mjs` prints
+third-octave band levels side by side. With the mix stage off, the spectra match in
+shape and sit 3-4 dB under the original everywhere. `audio_test.gd` also asserts that
+the port is within 6 dB of the original's RMS.
+
+Differences from the original, on purpose or not:
+
+- **Mix stage** (`mix_stage`, `PRE_TRIM`, `LOUDNESS_IDLE`, `EVENT_BOOST` in the synth):
+  the original is very hot (its output peaks near 2.0, i.e. it clips, and idle is as
+  loud as full throttle). The port trims every layer before the compressor, makes
+  idle about 8 dB quieter than flat out, boosts one-shot events by 6 dB and uses a
+  tanh soft limiter. Set `mix_stage = false` to get the original levels. These
+  numbers were tuned by measurement, not by ear: adjust them to taste.
+- The waveshaper is not 4x oversampled (cheap, fine for the GT3 RS's low drive; a
+  high-drive car such as the default 25 may alias, so add oversampling when porting one).
+- The compressor is a soft-knee feed-forward one with the original's threshold, knee,
+  ratio, attack, release and Chromium's make-up gain; no look-ahead.
+- Noise layers read the same 3 s pink-ish buffer but from different start points.
 
 ### Stage 3: time of day, biomes, ocean
 
@@ -200,18 +285,10 @@ clockwise-front in Godot.
 Acceptance: 4 biomes x 4 times of day all selectable at runtime, switching
 keeps the car in place and does not leak nodes or memory.
 
-### Stage 4: audio, skid marks, particles
+### Stage 4 remaining: skid marks, particles
 
-- **Engine audio** (`EngineAudioSystem`, original 2668-3552): additive
-  synthesis driven by rpm, throttle, load, gear. Per-car `audio` tables
-  (`primaryHarmonics, subHarmonics, intakeHarmonics, detuneCents, formants,
-  driveAmount, camLope, whineGain, popChance, popIntensity, raspyNoise`...).
-  In Godot use `AudioStreamGenerator` + `AudioStreamGeneratorPlayback`, filling
-  buffers from a GDScript/`Callable` DSP loop, or pre-render harmonic loops and
-  crossfade by rpm if CPU is a problem. Needs: idle/rev, limiter cut, turbo
-  whistle/blow-off, exhaust pops and shift bangs, valve (key V) open/closed,
-  collision sounds, cold-start sequence, tyre squeal, wind. Connect to the
-  physics signals listed in §3.
+- **Engine audio**: done, see "Stage 4 (partly done)" above. Still open here: the
+  cold-start sequence on car swap and the rest of the cars' `audio` tables (stage 5).
 - **Skid marks** (`SkidMarkSystem`, 7533): rubber ribbons that hug the road,
   appended while `tire_slip` is high. Ribbon meshes in a ring buffer.
 - **Particles** (`ParticleSystem`, 7667): drift smoke, off-road dust (biome
@@ -220,7 +297,7 @@ keeps the car in place and does not leak nodes or memory.
 - Camera shake from collisions is already wired in `main.gd`.
 - Speed lines overlay at high speed (original ~9218): a `CanvasLayer` effect.
 
-Acceptance: sound follows rpm without clicks, no CPU spikes; skid marks sit on
+Acceptance: skid marks sit on
 the road surface (also on slopes); no particle spam at idle.
 
 ### Stage 5: HUD, menus, all cars, car bodies
@@ -269,7 +346,7 @@ node tests/reference/compare_physics.js
 godot --headless --path . --script res://tests/physics_smoke.gd
 
 # 3. Visual check: saves a PNG after ~4 s at full throttle (needs a display/GPU)
-godot --path . -- --shot=/tmp/shot.png --cam=0     # cam: 0 Chase .. 4 Orbit
+godot --path . -- --shot=/tmp/shot.png --cam=0     # cam: 0 Chase .. 7 Orbit
 ```
 
 When physics or a car spec changes, extend `compare_physics.js` /

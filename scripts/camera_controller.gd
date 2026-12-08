@@ -1,19 +1,46 @@
 class_name CameraController
 extends RefCounted
-## Port of CameraController: Chase / Cockpit / Hood / Bumper / Orbit.
+## Cameras: Chase, the F1 on-board set (T-Cam, T-Cam Rear, Helmet, Halo, Nose, Shoulder) and Orbit.
+##
+## * T-Cam: the pod on top of the roll hoop, an elevated view forward over the car. T-Cam Rear
+##   looks back from the same pod to watch the cars behind. The pod is yellow or black so you can
+##   tell the two cars of a team apart (see CarSpec.tcam_color).
+## * Helmet: first person from inside the helmet; the head turns into corners and the visor frame
+##   is drawn by the HUD.
+## * Halo: mounted on the front of the halo, looking back to frame the driver's face and hands on
+##   the wheel with the track beyond.
+## * Nose: low on the front of the nose cone, a ground-hugging view of the track and the cars ahead.
+## * Shoulder: beside the cockpit looking across at the driver, so you see the driver's movement.
+##
+## The chase and orbit cameras keep their offset in a smoothed *heading frame* instead of
+## smoothing the world position. The original lerped the position, which makes the camera
+## trail 8+ m behind at 300 km/h; this keeps the car locked in frame at any speed while the
+## heading, height and FOV still ease in for a cinematic feel.
+##
+## Anchors for the on-board cameras come from the car spec, so every car gets sensible views.
 
-const MODES: Array[String] = ["Chase", "Cockpit", "Hood", "Bumper", "Orbit"]
+const MODES: Array[String] = ["Chase", "T-Cam", "T-Cam Rear", "Helmet", "Halo", "Nose", "Shoulder", "Orbit"]
 
 var camera: Camera3D
 var mode_idx: int = 0
 var orbit_angle: float = 0.72
-var smooth_pos: Vector3 = Vector3(0, 3, 8)
-var smooth_look: Vector3 = Vector3(0, 1, -10)
+var orbit_speed: float = 0.3
+var orbit_height: float = 1.5
+var orbit_radius: float = -1.0
 var smooth_fov: float = 60.0
 var head_sway_x: float = 0.0
 var head_sway_z: float = 0.0
 var shake_amt: float = 0.0
+## Sideways shift of the picture (frustum offset) so the car can sit beside the setup panel.
+var view_shift: float = 0.0
 var initialized: bool = false
+
+var _cam_yaw: float = 0.0           # smoothed heading used by the chase camera
+var _chase_back: float = 6.0
+var _chase_up: float = 2.0
+var _chase_side: float = 0.0
+var _look_ahead: float = 12.0
+var _rng := RandomNumberGenerator.new()
 
 
 func _init(p_camera: Camera3D) -> void:
@@ -24,8 +51,38 @@ func mode_name() -> String:
 	return MODES[mode_idx]
 
 
+func is_onboard() -> bool:
+	var m := mode_name()
+	return m != "Chase" and m != "Orbit"
+
+
+## Hide the driver's helmet and torso when the eye is inside the helmet.
+func hides_driver() -> bool:
+	return mode_name() == "Helmet"
+
+
+## Engine sound is the close, muffled cabin mix on the cameras that sit next to the driver.
+func cabin_audio() -> bool:
+	var m := mode_name()
+	return m == "Helmet" or m == "Halo" or m == "Shoulder"
+
+
+## Draw the visor frame (helmet camera only).
+func shows_visor() -> bool:
+	return mode_name() == "Helmet"
+
+
+## Colour of the roll-hoop pod while a T-Cam is selected, for the HUD tag.
+func tag_color(spec: CarSpec) -> Color:
+	var m := mode_name()
+	if m == "T-Cam" or m == "T-Cam Rear":
+		return spec.tcam_color if spec.tcam_color.get_luminance() > 0.15 else Color(0.75, 0.78, 0.85)
+	return Color(1, 1, 1, 0.65)
+
+
 func cycle() -> String:
 	mode_idx = (mode_idx + 1) % MODES.size()
+	initialized = false
 	return mode_name()
 
 
@@ -34,84 +91,106 @@ func add_shake(amount: float) -> void:
 
 
 func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> void:
+	var spec: CarSpec = physics.spec
 	var mode := mode_name()
 	var speed_kmh := absf(physics.speed) * 3.6
-	var speed_norm := clampf(speed_kmh / 270.0, 0.0, 1.0)
+	var speed_norm := clampf(speed_kmh / 300.0, 0.0, 1.0)
 	shake_amt = maxf(0.0, shake_amt - dt * 1.4)
-
 	var up := Vector3.UP
+	var k := clampf(dt * 8.0, 0.0, 1.0)
 
-	if mode == "Orbit":
-		orbit_angle += dt * 0.34
-		var radius := 6.4
-		var height := 2.1
+	if mode == "Chase" or mode == "Orbit":
+		# Heading: follow the car's nose, leaning toward where it is actually travelling in slides.
+		var travel_yaw := physics.yaw
+		if speed_kmh > 25.0:
+			var vel_yaw := atan2(-physics.vel.x, -physics.vel.z)
+			travel_yaw = physics.yaw + clampf(wrapf(vel_yaw - physics.yaw, -PI, PI), -0.6, 0.6) * 0.5
+		if not initialized:
+			_cam_yaw = travel_yaw
+			_chase_back = spec.cam_chase_back
+			_chase_up = spec.cam_chase_height
+			_chase_side = 0.0
+			initialized = true
+		_cam_yaw = _cam_yaw + wrapf(travel_yaw - _cam_yaw, -PI, PI) * clampf(dt * 5.5, 0.0, 1.0)
+
+		var fwd := Vector3(-sin(_cam_yaw), 0, -cos(_cam_yaw))
+		var right := Vector3(cos(_cam_yaw), 0, -sin(_cam_yaw))
 		var car_pos := physics.pos
-		var desired_pos := Vector3(
-			car_pos.x + sin(orbit_angle + physics.yaw) * radius,
-			car_pos.y + height + sin(time * 0.5) * 0.14,
-			car_pos.z + cos(orbit_angle + physics.yaw) * radius)
-		var desired_look := Vector3(car_pos.x, car_pos.y + 0.72, car_pos.z)
-		_follow(dt, desired_pos, desired_look, 4.5, 6.5)
-		camera.global_position = smooth_pos
-		camera.look_at(smooth_look, up)
-		smooth_fov = lerpf(smooth_fov, 48.0, clampf(dt * 5.0, 0.0, 1.0))
 
-	elif mode == "Chase":
-		var fwd := Vector3(-sin(physics.yaw), 0, -cos(physics.yaw))
-		var right := Vector3(cos(physics.yaw), 0, -sin(physics.yaw))
-		var pullback := 5.55 + speed_norm * 1.15 + clampf(physics.g_long, -0.5, 1.2) * 0.42
-		var height := 2.02 + speed_norm * 0.14
-		var drift_shift := clampf(-physics.lat_speed * 0.08, -1.2, 1.2)
-
-		var desired_pos := physics.pos - fwd * pullback + right * drift_shift + Vector3(0, height, 0)
-		var desired_look := physics.pos + fwd * 10.5 + right * drift_shift * 0.32 + Vector3(0, 0.9, 0)
-		_follow(dt, desired_pos, desired_look, 8.5, 12.5)
-
-		var vib := speed_norm * speed_norm * 0.012 + shake_amt
-		camera.global_position = Vector3(
-			smooth_pos.x + (randf() - 0.5) * vib,
-			smooth_pos.y + (randf() - 0.5) * vib,
-			smooth_pos.z)
-		camera.look_at(smooth_look, up)
-		smooth_fov = lerpf(smooth_fov, 58.0 + speed_norm * 23.0 + clampf(physics.g_long, 0.0, 1.0) * 4.0, clampf(dt * 6.0, 0.0, 1.0))
-
+		if mode == "Chase":
+			var want_back := spec.cam_chase_back + speed_norm * 1.4 + clampf(physics.g_long, -1.5, 3.0) * -0.18
+			var want_up := spec.cam_chase_height + speed_norm * 0.15 - clampf(-physics.g_long, 0.0, 3.0) * 0.1
+			# Shift sideways a touch on the outside of corners so you can see the apex.
+			var want_side := clampf(physics.g_lat * 0.35, -0.9, 0.9)
+			_chase_back = lerpf(_chase_back, want_back, k)
+			_chase_up = lerpf(_chase_up, want_up, k)
+			_chase_side = lerpf(_chase_side, want_side, k)
+			var vib := speed_norm * speed_norm * 0.01 + shake_amt
+			var pos := car_pos - fwd * _chase_back + right * _chase_side + Vector3(0, _chase_up, 0)
+			pos += Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * vib
+			var look := car_pos + fwd * _look_ahead + right * _chase_side * 0.4 + Vector3(0, 0.55, 0)
+			camera.global_position = pos
+			camera.look_at(look, up)
+			smooth_fov = lerpf(smooth_fov, 62.0 + speed_norm * 16.0 + clampf(physics.g_long, 0.0, 2.0) * 1.5, clampf(dt * 6.0, 0.0, 1.0))
+		else:
+			orbit_angle += dt * orbit_speed
+			var radius := orbit_radius if orbit_radius > 0.0 else spec.cam_chase_back + 1.4
+			var pos := car_pos + Vector3(
+				sin(orbit_angle + _cam_yaw) * radius,
+				orbit_height + sin(time * 0.5) * 0.12,
+				cos(orbit_angle + _cam_yaw) * radius)
+			camera.global_position = pos
+			camera.look_at(car_pos + Vector3(0, 0.45, 0), up)
+			smooth_fov = lerpf(smooth_fov, 46.0, clampf(dt * 5.0, 0.0, 1.0))
 	else:
-		head_sway_x = lerpf(head_sway_x, clampf(-physics.g_lat * 0.048, -0.08, 0.08), clampf(dt * 10.0, 0.0, 1.0))
-		head_sway_z = lerpf(head_sway_z, clampf(physics.g_long * 0.045, -0.07, 0.08), clampf(dt * 10.0, 0.0, 1.0))
-
+		head_sway_x = lerpf(head_sway_x, clampf(-physics.g_lat * 0.012, -0.06, 0.06), clampf(dt * 8.0, 0.0, 1.0))
+		head_sway_z = lerpf(head_sway_z, clampf(physics.g_long * 0.012, -0.05, 0.06), clampf(dt * 8.0, 0.0, 1.0))
 		var local_eye: Vector3
 		var local_target: Vector3
+		var local_up := Vector3.UP
 		var target_fov: float
-		if mode == "Cockpit":
-			local_eye = Vector3(-0.34 + head_sway_x, 1.07, 0.14 + head_sway_z)
-			local_target = Vector3(-0.34 + physics.steer_angle * 0.55, 0.99, -18.0)
-			target_fov = 68.0 + speed_norm * 12.0
-		elif mode == "Hood":
-			local_eye = Vector3(0, 1.15, -0.52)
-			local_target = Vector3(0, 0.94, -22.0)
-			target_fov = 64.0 + speed_norm * 18.0
-		else:  # Bumper
-			local_eye = Vector3(0, 0.45, -2.28)
-			local_target = Vector3(0, 0.42, -24.0)
-			target_fov = 70.0 + speed_norm * 20.0
+		var rumble_k := 1.0
+		match mode:
+			"Helmet":
+				# Inside the helmet: the head turns into the corner and leans with the g-force.
+				var yaw := car.head_yaw
+				local_eye = spec.cam_cockpit + Vector3(head_sway_x, 0, head_sway_z)
+				local_target = local_eye + Vector3(-sin(yaw), -0.02 + sin(car.head_pitch) * -1.0, -cos(yaw)) * 22.0
+				local_up = Vector3(-sin(car.head_roll), cos(car.head_roll), 0.0)
+				target_fov = 78.0 + speed_norm * 10.0
+			"Halo":
+				# Front of the halo, looking back at the driver: face, hands on the wheel, the cockpit.
+				local_eye = spec.cam_halo + Vector3(head_sway_x * 0.3, 0, 0)
+				local_target = Vector3(0.0, spec.cam_cockpit.y - 0.2, spec.cam_cockpit.z - 0.02)
+				target_fov = 80.0
+				rumble_k = 0.6
+			"Nose":
+				local_eye = spec.cam_bumper
+				local_target = Vector3(0, spec.cam_bumper.y - 0.02, -24.0)
+				target_fov = 82.0 + speed_norm * 10.0
+			"Shoulder":
+				# Beside the cockpit looking across at the driver (the side flips with the corner so the
+				# driver's head is always seen against the track).
+				local_eye = spec.cam_shoulder + Vector3(0, 0, head_sway_z)
+				local_target = Vector3(0.0, spec.cam_cockpit.y - 0.1, spec.cam_cockpit.z - 0.25)
+				target_fov = 66.0
+				rumble_k = 0.7
+			"T-Cam Rear":
+				local_eye = spec.cam_tcam + Vector3(head_sway_x * 0.5, 0, head_sway_z * 0.5)
+				local_target = Vector3(spec.cam_tcam.x, spec.cam_tcam.y - 0.3, 30.0)
+				target_fov = 70.0 + speed_norm * 8.0
+			_:  # "T-Cam"
+				local_eye = spec.cam_tcam + Vector3(head_sway_x * 0.5, 0, head_sway_z * 0.5)
+				local_target = Vector3(spec.cam_tcam.x, spec.cam_tcam.y - 0.1, -24.0)
+				target_fov = 72.0 + speed_norm * 12.0
 
 		var xf := car.body_group.global_transform
-		var world_eye := xf * local_eye
-		var world_target := xf * local_target
-		camera.global_position = world_eye
-		camera.look_at(world_target, physics.road_normal)
-		smooth_pos = world_eye
-		smooth_look = world_target
+		var rumble := Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * (speed_norm * speed_norm * 0.006 + shake_amt * 0.5) * rumble_k
+		camera.global_position = xf * (local_eye + rumble)
+		var up_world := (physics.road_normal if local_up == Vector3.UP else xf.basis * local_up)
+		camera.look_at(xf * local_target, up_world)
 		smooth_fov = lerpf(smooth_fov, target_fov, clampf(dt * 8.0, 0.0, 1.0))
-
-	camera.fov = smooth_fov
-
-
-func _follow(dt: float, desired_pos: Vector3, desired_look: Vector3, pos_rate: float, look_rate: float) -> void:
-	if not initialized:
-		smooth_pos = desired_pos
-		smooth_look = desired_look
 		initialized = true
-	else:
-		smooth_pos = smooth_pos.lerp(desired_pos, clampf(dt * pos_rate, 0.0, 1.0))
-		smooth_look = smooth_look.lerp(desired_look, clampf(dt * look_rate, 0.0, 1.0))
+
+	camera.h_offset = lerpf(camera.h_offset, view_shift, clampf(dt * 4.0, 0.0, 1.0))
+	camera.fov = smooth_fov

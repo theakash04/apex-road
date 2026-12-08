@@ -7,6 +7,8 @@ extends Resource
 @export var car_name: String = ""
 @export var subtitle: String = ""
 @export var short_engine: String = ""
+## Body style tag from the original ("gt3", "lambo", ...). The audio uses it for a few tweaks.
+@export var style: String = ""
 @export var card_specs: String = ""
 
 @export var body_color: Color = Color.WHITE
@@ -35,5 +37,52 @@ extends Resource
 @export var drag_coeff: float = 0.33
 @export var brake_force: float = 20000.0
 
-## Empty = naturally aspirated. Otherwise keys: spool_rate, max_psi, boost_torque_mult.
+## Empty = naturally aspirated. Otherwise keys: spool_rate, max_psi, boost_torque_mult,
+## and for the audio: whistle_freq_min, whistle_freq_max, whistle_gain, bov_type ("hiss" / "flutter").
 @export var turbo: Dictionary = {}
+
+## Engine sound profile (`audio` in the original CAR_SPECS). Keys:
+##   primary_harmonics / sub_harmonics / intake_harmonics: Array of [harmonic, amplitude]
+##   detune_cents, formant_low, formant_mid, formant_high (Hz), drive_amount,
+##   cam_lope, whine_gain, pop_chance, pop_intensity, raspy_noise
+@export var audio: Dictionary = {}
+
+## --- Chassis geometry (defaults reproduce the original road-car model) ---
+@export var wheelbase: float = 2.72
+## Static share of weight on the front axle (the original uses 0.48).
+@export var front_weight: float = 0.48
+@export var track_half: float = 0.84
+## Multiplier on drive force while the boost key is held (original: 1.65).
+@export var boost_mult: float = 1.65
+## Name of the boost key's feature for the HUD ("BOOST", "OVERTAKE").
+@export var boost_label: String = "BOOST"
+## 2026-style active aero: low-drag "X mode" on straights, high-downforce "Z mode" otherwise.
+@export var active_aero: bool = false
+@export var x_mode_drag: float = 0.34     # fraction of drag removed in X mode
+@export var x_mode_downforce: float = 0.5 # fraction of downforce removed in X mode
+## Camera anchors in car space (+Z is backwards, -Z forwards).
+@export var cam_cockpit: Vector3 = Vector3(-0.34, 1.07, 0.14)
+@export var cam_hood: Vector3 = Vector3(0, 1.15, -0.52)
+@export var cam_bumper: Vector3 = Vector3(0, 0.45, -2.28)
+@export var cam_tcam: Vector3 = Vector3(0, 1.15, -0.52)
+## Roll-hoop camera pod colour (how fans tell the two cars of a team apart).
+@export var tcam_color: Color = Color(1.0, 0.85, 0.1)
+## Halo camera (on the front of the halo, looking back at the driver) and shoulder camera
+## (outboard of the cockpit, looking across at the driver). Car space, -Z forward.
+@export var cam_halo: Vector3 = Vector3(0.0, 1.0, -0.66)
+@export var cam_shoulder: Vector3 = Vector3(0.78, 1.08, 0.62)
+@export var cam_chase_back: float = 5.55
+@export var cam_chase_height: float = 2.02
+## Engine-speed shift lights light up between these fractions of the redline.
+@export var shift_light_start: float = 0.82
+## Open-wheeler: the model builder draws open wheels and the HUD shows a LED bar.
+@export var open_wheel: bool = false
+## Four-corner tyre model (compound, temperature, wear, lock-ups). Off for the road car.
+@export var tyre_model: bool = false
+## Tyre width (m) at the front and rear, for the model.
+@export var tyre_width_front: float = 0.30
+@export var tyre_width_rear: float = 0.30
+## Bodywork the F1 builder draws: "f1_2026" (RB22) or "f1_2022" (ground-effect cars such as the RB19).
+@export var body_style: String = "f1_2026"
+## DRS: a rear-wing flap the driver opens (hold the boost key) on a straight for less drag.
+@export var drs: bool = false

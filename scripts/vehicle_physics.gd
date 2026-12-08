@@ -36,7 +36,8 @@ var yaw: float = 0.0
 var yaw_rate: float = 0.0
 
 var speed: float = 0.0        # signed m/s along the nose
-var wheel_speed: float = 0.0  # m/s, includes wheelspin
+var wheel_speed: float = 0.0  # m/s, includes wheelspin (driven / rear wheels)
+var wheel_speed_front: float = 0.0  # m/s, drops toward 0 when the fronts lock under braking
 var lat_speed: float = 0.0    # m/s along the right axis
 var steer_angle: float = 0.0
 var steer_input_smooth: float = 0.0
@@ -71,15 +72,59 @@ var peak_kmh: float = 0.0
 var off_road: bool = false
 var on_shoulder: bool = false
 var road_normal: Vector3 = Vector3.UP
+## 0..1, how far the active aero is in low-drag X mode (F1 only).
+var aero_x: float = 0.0
+## Engine output scale (a cold engine makes less power; see RaceStart). 1.0 = full power.
+var power_scale: float = 1.0
+## Launch clutch: the car cannot move but the engine can rev (grid start procedure).
+var launch_hold: bool = false
+## Tyre temperature, wear and compound (null for cars without the tyre model).
+var tyres: TyreModel
+## Front lock-up under braking, 0..1.
+var lock_front: float = 0.0
+## Crash damage per area, 0..1 (open-wheel cars only). Front/rear wings, left/right corners.
+var damage_front: float = 0.0
+var damage_rear: float = 0.0
+var damage_left: float = 0.0
+var damage_right: float = 0.0
+## True while the car is in contact with a wall (for scrape sounds and sparks).
+var wall_contact: bool = false
+var _scrape_t: float = 0.0
+var _hit_cd: float = 0.0
 
 
 func _init(p_spec: CarSpec) -> void:
 	spec = p_spec
+	_make_tyres()
 	reset(Vector3.ZERO, 0.0)
+
+
+## Overall damage, 0 (pristine) .. 1 (destroyed).
+func damage_total() -> float:
+	var worst := maxf(maxf(damage_front, damage_rear), maxf(damage_left, damage_right))
+	var avg := (damage_front + damage_rear + damage_left + damage_right) * 0.25
+	return clampf(worst * 0.6 + avg * 1.6, 0.0, 1.0)
+
+
+func repair() -> void:
+	damage_front = 0.0
+	damage_rear = 0.0
+	damage_left = 0.0
+	damage_right = 0.0
+
+
+func _make_tyres() -> void:
+	if spec.tyre_model:
+		var keep := tyres.compound if tyres != null else 1
+		tyres = TyreModel.new()
+		tyres.fit(keep)
+	else:
+		tyres = null
 
 
 func set_car(p_spec: CarSpec) -> void:
 	spec = p_spec
+	_make_tyres()
 	rpm = spec.idle_rpm
 	boost_psi = 0.0
 	boost_norm = 0.0
@@ -121,6 +166,14 @@ func reset(p_pos: Vector3, p_yaw: float) -> void:
 	tire_slip = 0.0
 	drift_angle_deg = 0.0
 	brake_temp = 0.0
+	aero_x = 0.0
+	launch_hold = false
+	lock_front = 0.0
+	wheel_speed_front = 0.0
+	repair()
+	wall_contact = false
+	if tyres != null:
+		tyres.fit(tyres.compound)
 
 	current_node_idx = 0
 	distance_meters = 0.0
@@ -225,7 +278,9 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		counter_assist_gain = 0.24
 	var counter_steer := clampf(slip_angle_body * counter_assist_gain, -0.18, 0.18)
 
-	steer_angle = clampf(steer_input_smooth * max_steer + counter_steer, -0.54, 0.54)
+	# A knocked corner drags the car toward the damaged side.
+	var pull := (damage_left - damage_right) * 0.05 * clampf(abs_speed / 30.0, 0.0, 1.0)
+	steer_angle = clampf(steer_input_smooth * max_steer + counter_steer + pull, -0.54, 0.54)
 
 	# ================= GEARBOX & SHIFTING =================
 	if is_shifting:
@@ -248,7 +303,8 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 			else:
 				down_frac = lerpf(0.22, 0.44, throttle)
 			var down_rpm: float = spec.idle_rpm + (spec.redline - spec.idle_rpm) * down_frac
-			if rpm > up_rpm and gear < spec.gears.size():
+			var coupled_wheel_rpm: float = absf(v_long) / spec.wheel_radius * (60.0 / TAU) * float(spec.gears[gear - 1]) * spec.final_drive
+			if rpm > up_rpm and gear < spec.gears.size() and absf(v_long) > 7.5 and coupled_wheel_rpm > up_rpm * 0.9:
 				request_shift(1)
 			elif rpm < down_rpm and gear > 1:
 				request_shift(-1)
@@ -278,14 +334,14 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		boost_norm = 0.0
 		boost_psi = 0.0
 
-	if rpm >= spec.redline and gear <= 1:
+	if rpm >= spec.redline and (gear <= 1 or (gear == spec.gears.size() and rpm >= spec.max_rpm * 0.985)):
 		limiter_timer += dt * spec.limiter_hz
 		limiter_cut = int(floorf(limiter_timer)) % 2 == 0
 	else:
 		limiter_cut = false
 		limiter_timer = 0.0
 
-	var base_torque: float = spec.peak_torque * sample_torque_normalized(rpm)
+	var base_torque: float = spec.peak_torque * sample_torque_normalized(rpm) * power_scale
 	var turbo_mult := 1.0
 	if not spec.turbo.is_empty():
 		turbo_mult = 1.0 + boost_norm * spec.turbo.boost_torque_mult
@@ -329,11 +385,28 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		surface_grip = 0.88
 
 	# Downforce is split 38% front / 62% rear.
-	var downforce_n: float = spec.downforce * 0.5 * 1.225 * abs_speed * abs_speed * 2.25
+	# Tyre grip: compound x temperature x wear (1.0 for cars without the tyre model).
+	var gf: float = spec.grip_front
+	var gr: float = spec.grip_rear
+	if tyres != null:
+		gf *= tyres.grip_front()
+		gr *= tyres.grip_rear()
+
+	# Active aero (2026 F1): X mode on a flat-out straight, Z mode everywhere else.
+	var want_x := 0.0
+	if spec.active_aero and eff_throttle > 0.85 and eff_brake < 0.05 and absf(steer_in) < 0.12 \
+			and absf(g_lat) < 0.45 and abs_speed > 42.0 and gear >= 3:
+		want_x = 1.0
+	elif spec.drs and input.boost and eff_throttle > 0.85 and eff_brake < 0.05 and absf(steer_in) < 0.25 \
+			and abs_speed > 40.0 and gear >= 3:
+		want_x = 1.0   # DRS: the driver opens the flap on a straight
+	aero_x = lerpf(aero_x, want_x, clampf(dt * (7.0 if want_x > aero_x else 12.0), 0.0, 1.0))
+	var downforce_n: float = spec.downforce * (1.0 - spec.x_mode_downforce * aero_x) * 0.5 * 1.225 * abs_speed * abs_speed * 2.25
+	downforce_n *= 1.0 - 0.4 * damage_front - 0.2 * damage_rear   # broken wings = less downforce
 	var static_n: float = spec.mass * 9.81
 
 	var weight_shift_long := clampf(g_long * 0.13, -0.2, 0.2)
-	var front_static_frac := clampf(0.48 - weight_shift_long, 0.3, 0.66)
+	var front_static_frac := clampf(spec.front_weight - weight_shift_long, 0.3, 0.66)
 	var front_normal_n := static_n * front_static_frac + downforce_n * 0.38
 	var rear_normal_n := static_n * (1.0 - front_static_frac) + downforce_n * 0.62
 	var total_normal_n := front_normal_n + rear_normal_n
@@ -344,16 +417,16 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		var wheel_torque: float = combustion_torque * gear_ratio * spec.final_drive * 0.89 * speed_mult
 		drive_force = wheel_torque / spec.wheel_radius
 		if input.boost and eff_throttle > 0.1:
-			drive_force *= 1.65
-			if randf() < 0.35:
+			drive_force *= spec.boost_mult
+			if spec.boost_mult > 1.0 and randf() < 0.35:
 				flame.emit(0.85)
 
 	# Traction control (OFF / SPORT / ON)
 	var drive_grip_limit: float
 	if spec.drive_type == "AWD":
-		drive_grip_limit = total_normal_n * spec.grip_rear * surface_grip
+		drive_grip_limit = total_normal_n * gr * surface_grip
 	else:
-		drive_grip_limit = rear_normal_n * spec.grip_rear * surface_grip
+		drive_grip_limit = rear_normal_n * gr * surface_grip
 	var wheel_spin_slip := 0.0
 	if absf(drive_force) > drive_grip_limit:
 		var excess := (absf(drive_force) - drive_grip_limit) / drive_grip_limit
@@ -369,40 +442,57 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	# Braking & rotor heat
 	var brake_sign := -signf(v_long) if absf(v_long) > 0.2 else 0.0
 	var brake_force_n: float = eff_brake * spec.brake_force * brake_sign
+
+	# Braking is limited by what the tyres can hold. Over the limit the front wheels lock up and
+	# the car brakes worse. With the driver aid on (TC SPORT or ON) a brake assist, like ABS,
+	# keeps the brakes right at the limit; with TC OFF you must modulate the pedal yourself.
+	var lock_f := 0.0
+	if tyres != null and brake_force_n != 0.0:
+		var f_lim: float = front_normal_n * gf * surface_grip
+		var r_lim: float = rear_normal_n * gr * surface_grip
+		var usable := minf(f_lim / 0.65, r_lim / 0.35)
+		var demand := absf(brake_force_n)
+		if demand > usable:
+			var applied := usable
+			if tc_mode == 0:
+				lock_f = clampf((demand / usable - 1.0) * 1.5, 0.0, 1.0)
+				applied = usable * (1.0 - 0.12 * lock_f)
+			brake_force_n = signf(brake_force_n) * applied
+	lock_front = lock_f
 	var handbrake_force_n: float = handbrake * spec.brake_force * 0.48 * brake_sign
 
 	var brake_heat_gain := eff_brake * clampf(abs_speed / 30.0, 0.0, 1.6) * 0.55
 	brake_temp = clampf(brake_temp + (brake_heat_gain - brake_temp * 0.28) * dt, 0.0, 1.3)
 
 	# Aero drag + rolling resistance + road-grade gravity
-	var drag_force: float = (-0.5 * 1.225 * spec.drag_coeff * 2.12 * 0.62 * v_long * absf(v_long)) / pow(speed_mult, 2.2)
+	var drag_force: float = (-0.5 * 1.225 * spec.drag_coeff * (1.0 - spec.x_mode_drag * aero_x) * 2.12 * 0.62 * v_long * absf(v_long)) / pow(speed_mult, 2.2)
 	var rolling_res := -v_long * (82.0 if off_road else 14.0)
 	var slope_gravity: float = -spec.mass * 9.81 * (fwd_x * proj.tangent.x + fwd_z * proj.tangent.z) * proj.tangent.y
 	var total_long_force := drive_force + brake_force_n + handbrake_force_n + drag_force + rolling_res + slope_gravity
 
 	# ================= BICYCLE MODEL: TYRE SLIP ANGLES =================
-	const LF := 1.36
-	const LR := 1.36
+	var lf: float = spec.wheelbase * (0.5 + 0.48 - spec.front_weight)
+	var lr: float = spec.wheelbase - lf
 	var min_v := maxf(absf(v_long), 3.0)
 
-	var alpha_f := atan2(v_lat + yaw_rate * LF, min_v) - steer_angle * (1.0 if v_long >= -0.2 else -1.0)
-	var alpha_r := atan2(v_lat - yaw_rate * LR, min_v)
+	var alpha_f := atan2(v_lat + yaw_rate * lf, min_v) - steer_angle * (1.0 if v_long >= -0.2 else -1.0)
+	var alpha_r := atan2(v_lat - yaw_rate * lr, min_v)
 
 	var ref_axle_n := static_n * 0.5
 
 	# Combined-slip utilisation per axle (trail braking, power oversteer)
 	var front_long_force := brake_force_n * 0.65 + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
 	var rear_long_force := brake_force_n * 0.35 + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
-	var front_long_util := absf(front_long_force) / maxf(front_normal_n * spec.grip_front * surface_grip, 1.0)
-	var rear_long_util := absf(rear_long_force) / maxf(rear_normal_n * spec.grip_rear * surface_grip, 1.0)
+	var front_long_util := absf(front_long_force) / maxf(front_normal_n * gf * surface_grip, 1.0)
+	var rear_long_util := absf(rear_long_force) / maxf(rear_normal_n * gr * surface_grip, 1.0)
 
-	var rear_grip_eff := spec.grip_rear
+	var rear_grip_eff := gr
 	if handbrake > 0.2:
 		rear_grip_eff *= 0.34
 	elif spec.drive_type == "RWD" and wheel_spin_slip > 0.18:
 		rear_grip_eff *= clampf(1.0 - wheel_spin_slip * 0.34, 0.58, 1.0)
 
-	var lat_force_f := _pacejka(alpha_f, spec.grip_front, front_normal_n, 6.8, front_long_util, surface_grip, ref_axle_n)
+	var lat_force_f := _pacejka(alpha_f, gf, front_normal_n, 6.8, front_long_util, surface_grip, ref_axle_n)
 	var lat_force_r := _pacejka(alpha_r, rear_grip_eff, rear_normal_n, 7.2, rear_long_util, surface_grip, ref_axle_n)
 
 	# Banked-road gravity assist
@@ -420,8 +510,8 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 
 	var accel_long: float = total_long_force / spec.mass
 	var accel_lat: float = (lat_force_f * cos(steer_angle) + lat_force_r + bank_gravity_lat) / spec.mass
-	var iz: float = spec.mass * 1.56
-	var yaw_accel: float = (lat_force_f * LF * cos(steer_angle) - lat_force_r * LR + yaw_damp) / iz
+	var iz: float = spec.mass * 1.56 * pow(spec.wheelbase / 2.72, 2.0)
+	var yaw_accel: float = (lat_force_f * lf * cos(steer_angle) - lat_force_r * lr + yaw_damp) / iz
 
 	v_long += accel_long * dt
 	v_lat += accel_lat * dt
@@ -443,6 +533,13 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 			v_long = 0.0
 		if absf(v_lat) < 0.08:
 			v_lat = 0.0
+
+	if launch_hold:
+		v_long = 0.0
+		v_lat = 0.0
+		yaw_rate = 0.0
+		accel_long = 0.0
+		accel_lat = 0.0
 
 	yaw += yaw_rate * dt
 	var new_fwd_x := -sin(yaw)
@@ -490,58 +587,61 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 				impact.emit(Vector3(pos.x - nx * CAR_RADIUS, pos.y + 0.55, pos.z - nz * CAR_RADIUS), impact_power, false)
 
 	# 2. Guardrail & cliff-embankment collision
-	var post_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
-	var sign_lat := signf(post_proj.lat_offset) if post_proj.lat_offset != 0.0 else 1.0
-	var has_rail_on_side := post_proj.has_left_rail if sign_lat < 0.0 else post_proj.has_right_rail
+	if spec.open_wheel:
+		_wall_collision(dt, world, lf, lr, iz)
+	else:
+		var post_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
+		var sign_lat := signf(post_proj.lat_offset) if post_proj.lat_offset != 0.0 else 1.0
+		var has_rail_on_side := post_proj.has_left_rail if sign_lat < 0.0 else post_proj.has_right_rail
 
-	# Rail sits at ROAD_HALF + 0.65 m, so with a ~1 m half-width the car touches at ROAD_HALF - 0.35.
-	# Open embankments stop at ROAD_HALF + 3.4 or wherever the slope exceeds 0.38.
-	var max_allowed_lat: float = world.ROAD_HALF - 0.3 if has_rail_on_side else world.ROAD_HALF + 3.4
-	var hit_steep_mountain: bool = (
-		not has_rail_on_side
-		and absf(post_proj.lat_offset) > world.ROAD_HALF + 1.8
-		and post_proj.lat_slope > 0.38
-	)
+		# Rail sits at ROAD_HALF + 0.65 m, so with a ~1 m half-width the car touches at ROAD_HALF - 0.35.
+		# Open embankments stop at ROAD_HALF + 3.4 or wherever the slope exceeds 0.38.
+		var max_allowed_lat: float = world.ROAD_HALF - 0.3 if has_rail_on_side else world.ROAD_HALF + 3.4
+		var hit_steep_mountain: bool = (
+			not has_rail_on_side
+			and absf(post_proj.lat_offset) > world.ROAD_HALF + 1.8
+			and post_proj.lat_slope > 0.38
+		)
 
-	if absf(post_proj.lat_offset) > max_allowed_lat or hit_steep_mountain:
-		var limit := max_allowed_lat
-		if hit_steep_mountain:
-			limit = minf(absf(post_proj.lat_offset) - 0.12, max_allowed_lat)
-		var excess := absf(post_proj.lat_offset) - limit
-		if excess > 0.0:
-			pos.x -= post_proj.right.x * sign_lat * (excess + 0.08)
-			pos.z -= post_proj.right.z * sign_lat * (excess + 0.08)
-		var v_dot_right := vel.x * post_proj.right.x + vel.z * post_proj.right.z
-		if v_dot_right * sign_lat > 0.0:
-			var impact_spd := absf(v_dot_right)
-			if impact_spd > 1.5:
-				# Glancing rail deflection on a real hit
-				vel.x -= post_proj.right.x * v_dot_right * 1.28
-				vel.z -= post_proj.right.z * v_dot_right * 1.28
-				vel *= 0.98 if has_rail_on_side else 0.92
-				yaw_rate *= 0.6
-			else:
-				# Smooth wall-slide + gentle separation so the car never feels glued
-				var sep := maxf(0.6, impact_spd * 0.35)
-				vel.x -= post_proj.right.x * (v_dot_right + sign_lat * sep)
-				vel.z -= post_proj.right.z * (v_dot_right + sign_lat * sep)
-				vel *= 1.0 - minf(0.12 * dt, 0.015)
+		if absf(post_proj.lat_offset) > max_allowed_lat or hit_steep_mountain:
+			var limit := max_allowed_lat
+			if hit_steep_mountain:
+				limit = minf(absf(post_proj.lat_offset) - 0.12, max_allowed_lat)
+			var excess := absf(post_proj.lat_offset) - limit
+			if excess > 0.0:
+				pos.x -= post_proj.right.x * sign_lat * (excess + 0.08)
+				pos.z -= post_proj.right.z * sign_lat * (excess + 0.08)
+			var v_dot_right := vel.x * post_proj.right.x + vel.z * post_proj.right.z
+			if v_dot_right * sign_lat > 0.0:
+				var impact_spd := absf(v_dot_right)
+				if impact_spd > 1.5:
+					# Glancing rail deflection on a real hit
+					vel.x -= post_proj.right.x * v_dot_right * 1.28
+					vel.z -= post_proj.right.z * v_dot_right * 1.28
+					vel *= 0.98 if has_rail_on_side else 0.92
+					yaw_rate *= 0.6
+				else:
+					# Smooth wall-slide + gentle separation so the car never feels glued
+					var sep := maxf(0.6, impact_spd * 0.35)
+					vel.x -= post_proj.right.x * (v_dot_right + sign_lat * sep)
+					vel.z -= post_proj.right.z * (v_dot_right + sign_lat * sep)
+					vel *= 1.0 - minf(0.12 * dt, 0.015)
 
-			# Gently align the nose with the road unless the player steers away from the rail
-			if steer_angle * sign_lat >= -0.02:
-				var tang_yaw := atan2(-post_proj.tangent.x, -post_proj.tangent.z)
-				var yaw_err := wrapf(tang_yaw - yaw, -PI, PI)
-				if absf(yaw_err) > PI * 0.5:
-					yaw_err = yaw_err - PI if yaw_err > 0.0 else yaw_err + PI
-				yaw += yaw_err * clampf(dt * 2.2, 0.0, 0.14)
+				# Gently align the nose with the road unless the player steers away from the rail
+				if steer_angle * sign_lat >= -0.02:
+					var tang_yaw := atan2(-post_proj.tangent.x, -post_proj.tangent.z)
+					var yaw_err := wrapf(tang_yaw - yaw, -PI, PI)
+					if absf(yaw_err) > PI * 0.5:
+						yaw_err = yaw_err - PI if yaw_err > 0.0 else yaw_err + PI
+					yaw += yaw_err * clampf(dt * 2.2, 0.0, 0.14)
 
-			if impact_spd > 2.2:
-				var pwr := clampf(impact_spd / 16.0, 0.2, 1.0)
-				collision.emit(pwr, has_rail_on_side)
-				impact.emit(Vector3(
-					pos.x + post_proj.right.x * sign_lat * 0.95,
-					post_proj.ground_y + 0.55,
-					pos.z + post_proj.right.z * sign_lat * 0.95), pwr, has_rail_on_side)
+				if impact_spd > 2.2:
+					var pwr := clampf(impact_spd / 16.0, 0.2, 1.0)
+					collision.emit(pwr, has_rail_on_side)
+					impact.emit(Vector3(
+						pos.x + post_proj.right.x * sign_lat * 0.95,
+						post_proj.ground_y + 0.55,
+						pos.z + post_proj.right.z * sign_lat * 0.95), pwr, has_rail_on_side)
 
 	# Final ground snap after collision resolution
 	var final_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
@@ -552,11 +652,12 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	distance_meters += moved
 	speed = vel.x * new_fwd_x + vel.z * new_fwd_z
 	wheel_speed = speed + wheel_spin_slip * 12.0
+	wheel_speed_front = wheel_speed if tyres == null else speed * (1.0 - 0.92 * lock_f)
 	lat_speed = vel.x * new_right_x + vel.z * new_right_z
 	peak_kmh = maxf(peak_kmh, absf(speed) * 3.6)
 
-	g_long = lerpf(g_long, clampf(accel_long / 9.81, -2.0, 2.0), clampf(dt * 12.0, 0.0, 1.0))
-	g_lat = lerpf(g_lat, clampf((accel_lat + speed * yaw_rate) / 9.81, -2.2, 2.2), clampf(dt * 12.0, 0.0, 1.0))
+	g_long = lerpf(g_long, clampf(accel_long / 9.81, -6.0, 6.0), clampf(dt * 12.0, 0.0, 1.0))
+	g_lat = lerpf(g_lat, clampf((accel_lat + speed * yaw_rate) / 9.81, -6.0, 6.0), clampf(dt * 12.0, 0.0, 1.0))
 
 	var target_pitch := clampf(g_long * 0.034, -0.052, 0.052)
 	var target_roll := clampf(-g_lat * 0.044, -0.07, 0.07)
@@ -571,14 +672,120 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	roll = lerpf(roll, target_roll, clampf(dt * 10.0, 0.0, 1.0))
 	heave = lerpf(heave, road_ripple - absf(g_long) * 0.011, clampf(dt * 14.0, 0.0, 1.0))
 
+	if tyres != null and not launch_hold:
+		var u_lat_f := absf(lat_force_f) / maxf(front_normal_n * gf * surface_grip, 1.0)
+		var u_lat_r := absf(lat_force_r) / maxf(rear_normal_n * gr * surface_grip, 1.0)
+		tyres.update(dt, speed, g_lat, minf(u_lat_f, 1.3), minf(u_lat_r, 1.3),
+			minf(front_long_util, 1.3), minf(rear_long_util, 1.3), wheel_spin_slip, lock_f)
+
 	var slip_ang := maxf(absf(alpha_f), absf(alpha_r))
 	tire_slip = clampf(
 		slip_ang * 2.5 + wheel_spin_slip * 0.9 + (0.72 if handbrake > 0.5 and abs_speed > 6.0 else 0.0),
 		0.0, 1.5)
+	tire_slip = maxf(tire_slip, lock_f * 1.2)
 	drift_angle_deg = rad_to_deg(atan2(lat_speed, absf(speed) + 0.1)) if abs_speed > 7.0 else 0.0
 	drift_angle_deg = absf(drift_angle_deg)
 
 	return final_proj
+
+
+## Wall contact for the open-wheel cars: the body is a rectangle (wing tips to rear wing, wheel
+## to wheel) tested against the barrier on each side of the road. Each touching point gets a proper
+## rigid-body impulse, so a front-corner hit spins the car, a glancing rear hit swings the tail,
+## and a scrape throws sparks and slows you down by friction. Impacts cost damage (see
+## `damage_total`), which bends the wings and pulls the car sideways.
+func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
+	_hit_cd = maxf(0.0, _hit_cd - dt)
+	_scrape_t = maxf(0.0, _scrape_t - dt)
+	wall_contact = false
+	var proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
+	var wall: float = world.wall_lat if "wall_lat" in world else world.ROAD_HALF + 4.4
+	if absf(proj.lat_offset) < wall - 3.8:
+		return   # nowhere near a wall
+
+	var hw := spec.track_half + spec.tyre_width_front * 0.5
+	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var right := Vector3(cos(yaw), 0.0, -sin(yaw))
+	# Contact points in the car frame (side, along the nose): the CG is the origin.
+	var pts: Array[Vector3] = []
+	var spots: Array[Vector2] = [
+		Vector2(-hw * 0.92, lf + 1.0), Vector2(hw * 0.92, lf + 1.0),    # front wing tips
+		Vector2(-hw, lf), Vector2(hw, lf),                              # front tyres
+		Vector2(-hw, -lr), Vector2(hw, -lr),                            # rear tyres
+		Vector2(-hw * 0.5, -lr - 1.0), Vector2(hw * 0.5, -lr - 1.0),    # rear wing
+	]
+	for sp in spots:
+		pts.append(right * sp.x + fwd * sp.y)
+
+	var center_lat := proj.lat_offset
+	var mass := spec.mass
+	for iter in 4:
+		var worst := -1
+		var worst_pen := 0.0
+		for i in pts.size():
+			var lat := center_lat + pts[i].dot(proj.right)
+			var pen := absf(lat) - wall
+			if pen > worst_pen:
+				worst_pen = pen
+				worst = i
+		if worst < 0:
+			break
+		var o := pts[worst]
+		var lat_w := center_lat + o.dot(proj.right)
+		var sgn := signf(lat_w)
+		var n := -proj.right * sgn          # points from the wall back onto the track
+		n.y = 0.0
+		var push := worst_pen + 0.004
+		pos += n * push
+		center_lat -= sgn * push
+		wall_contact = true
+
+		var v_pt := Vector3(vel.x + yaw_rate * o.z, 0.0, vel.z - yaw_rate * o.x)
+		var vn := v_pt.dot(n)
+		if vn >= 0.0:
+			continue
+		var rn := o.z * n.x - o.x * n.z
+		var inv_n := 1.0 / mass + rn * rn / iz
+		var e := 0.16 * clampf(absf(vn) / 12.0, 0.0, 1.0)     # carbon crumples: little bounce
+		var j := -(1.0 + e) * vn / inv_n
+		vel += n * (j / mass)
+		yaw_rate += rn * j / iz
+
+		# Friction along the wall: scrubs speed and swings the car.
+		var t := Vector3(n.z, 0.0, -n.x)
+		v_pt = Vector3(vel.x + yaw_rate * o.z, 0.0, vel.z - yaw_rate * o.x)
+		var vt := v_pt.dot(t)
+		var rt := o.z * t.x - o.x * t.z
+		var inv_t := 1.0 / mass + rt * rt / iz
+		var mu := 0.32
+		var jt := clampf(-vt / inv_t, -mu * j, mu * j)
+		vel += t * (jt / mass)
+		yaw_rate += rt * jt / iz
+		yaw_rate = clampf(yaw_rate, -5.0, 5.0)
+
+		# Damage by where it hit: wing tips and rear wing take it directly, the rest the corner.
+		var closing := absf(vn)
+		var hit := pow(clampf(closing / 38.0, 0.0, 1.0), 1.25) * 0.5
+		hit += clampf(absf(vt) / 80.0, 0.0, 0.25) * dt * 0.6       # grinding along it wears things away
+		var along := spots[worst].y
+		if along > lf + 0.5:
+			damage_front = minf(1.0, damage_front + hit)
+		elif along < -lr - 0.5:
+			damage_rear = minf(1.0, damage_rear + hit)
+		if sgn < 0.0:
+			damage_left = minf(1.0, damage_left + hit * (0.5 if absf(along) > lf * 0.8 else 1.0))
+		else:
+			damage_right = minf(1.0, damage_right + hit * (0.5 if absf(along) > lf * 0.8 else 1.0))
+
+		var world_pt := Vector3(pos.x + o.x, proj.ground_y + 0.3, pos.z + o.z)
+		if closing > 1.5 and _hit_cd <= 0.0:
+			var pwr := clampf(closing / 16.0, 0.2, 1.0)
+			collision.emit(pwr, true)
+			impact.emit(world_pt, pwr, true)
+			_hit_cd = 0.12
+		elif absf(vt) > 6.0 and _scrape_t <= 0.0:
+			impact.emit(world_pt, clampf(absf(vt) / 60.0, 0.1, 0.5), true)
+			_scrape_t = 0.045
 
 
 ## Smooth progressive Pacejka-style lateral grip curve with tyre load sensitivity.

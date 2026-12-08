@@ -5,7 +5,7 @@ extends Node3D
 ## is ported in a later stage; the public surface (root transform, body_group
 ## pitch/roll/heave, wheel pivots, update_visuals) stays the same.
 
-const LF := 1.36  # wheelbase is split evenly, matching the physics model
+const LF := 1.36  # road-car wheelbase is split evenly, matching the physics model
 const TRACK_HALF := 0.84
 
 var spec: CarSpec
@@ -15,8 +15,36 @@ var body_group: Node3D
 var _wheel_pivots: Array[Node3D] = []  # steering pivots (rotation.y)
 var _wheel_spins: Array[Node3D] = []   # spinning parts (rotation.x)
 var _wheel_is_front: Array[bool] = []
-var _tail_mat: StandardMaterial3D
+var _wheel_x: Array[float] = []
+var _wheel_z: Array[float] = []
+var _wheel_y0: Array[float] = []
+var _shadow: Decal
+var _smoke: Array[CPUParticles3D] = []
+var tail_mat: StandardMaterial3D
 var _head_mat: StandardMaterial3D
+## Filled in by F1CarBuilder (open-wheel cars only).
+var steering_wheel: Node3D
+var tyre_ring_mat: StandardMaterial3D
+var wheel_sag: float = 0.0
+var driver: Node3D
+## The helmet pivots toward the corner; the helmet camera follows it.
+var head: Node3D
+var head_yaw: float = 0.0
+var head_pitch: float = 0.0
+var head_roll: float = 0.0
+## Arms from the shoulders to gloves that ride on the steering wheel.
+var arms: Array[MeshInstance3D] = []
+var arm_shoulders: Array[Vector3] = []
+var arm_hands: Array[Vector3] = []   # grip positions in the steering wheel's own space
+var rear_flap: Node3D
+var front_wing: Node3D
+var front_wing_pivot: Vector3 = Vector3.ZERO
+var rear_wing: Node3D
+var rear_wing_pivot: Vector3 = Vector3.ZERO
+var flap_closed_deg: float = -28.0
+var flap_open_deg: float = -4.0
+var front_flaps: Array = []
+var exhaust_marker: Marker3D
 
 
 func _init(p_spec: CarSpec) -> void:
@@ -25,8 +53,32 @@ func _init(p_spec: CarSpec) -> void:
 	body_group = Node3D.new()
 	body_group.name = "BodyGroup"
 	add_child(body_group)
-	_build_body()
-	_build_wheels()
+	if spec.open_wheel:
+		F1CarBuilder.build(self)
+	else:
+		_build_body()
+		_build_wheels()
+	_add_contact_shadow()
+	_add_tyre_smoke()
+
+
+var _blur_faces: Array[Node3D] = []            # open-wheel cars: spoke group per wheel (same order)
+var _blur_mats: Array[StandardMaterial3D] = []
+
+
+## Register the spoke group and blur-disc material of the wheel added last.
+func add_wheel_blur(face: Node3D, blur_mat: StandardMaterial3D) -> void:
+	_blur_faces.append(face)
+	_blur_mats.append(blur_mat)
+
+
+func add_wheel(pivot: Node3D, spin: Node3D, front: bool, x: float = 0.0, z: float = 0.0) -> void:
+	_wheel_pivots.append(pivot)
+	_wheel_spins.append(spin)
+	_wheel_is_front.append(front)
+	_wheel_x.append(x)
+	_wheel_z.append(z)
+	_wheel_y0.append(pivot.position.y)
 
 
 func _paint(color: Color, metallic := 0.55, rough := 0.28) -> StandardMaterial3D:
@@ -70,14 +122,14 @@ func _build_body() -> void:
 	_head_mat.emission_enabled = true
 	_head_mat.emission = Color(1, 0.97, 0.85)
 	_head_mat.emission_energy_multiplier = 1.0
-	_tail_mat = StandardMaterial3D.new()
-	_tail_mat.albedo_color = Color(0.5, 0.02, 0.02)
-	_tail_mat.emission_enabled = true
-	_tail_mat.emission = Color(1, 0.05, 0.03)
-	_tail_mat.emission_energy_multiplier = 1.5
+	tail_mat = StandardMaterial3D.new()
+	tail_mat.albedo_color = Color(0.5, 0.02, 0.02)
+	tail_mat.emission_enabled = true
+	tail_mat.emission = Color(1, 0.05, 0.03)
+	tail_mat.emission_energy_multiplier = 1.5
 	for sx in [-0.68, 0.68]:
 		_box(Vector3(0.38, 0.1, 0.06), Vector3(sx, 0.7, -2.26), _head_mat)
-		_box(Vector3(0.42, 0.08, 0.06), Vector3(sx, 0.78, 2.26), _tail_mat)
+		_box(Vector3(0.42, 0.08, 0.06), Vector3(sx, 0.78, 2.26), tail_mat)
 
 
 func _build_wheels() -> void:
@@ -138,15 +190,169 @@ func sync_transform(physics: VehiclePhysics) -> void:
 
 
 func update_visuals(physics: VehiclePhysics, dt: float) -> void:
-	body_group.rotation.x = physics.pitch
-	body_group.rotation.z = physics.roll
-	body_group.position.y = physics.heave
+	# Open-wheelers are stiff and sit on an aero platform, so they pitch and roll far less.
+	var k := 0.4 if spec.open_wheel else 1.0
+	body_group.rotation.x = physics.pitch * k
+	body_group.rotation.z = physics.roll * k
+	body_group.position.y = physics.heave * k
 
-	var spin_delta := (physics.wheel_speed / spec.wheel_radius) * dt
+	# The wheels stay on the road while the body leans on its suspension. The wheel hub is
+	# moved along the body's up axis so that the tyre's lowest point stays at road height.
+	var basis := body_group.basis
+	var spin_rear := (physics.wheel_speed / spec.wheel_radius) * dt
+	var spin_front := (physics.wheel_speed_front / spec.wheel_radius) * dt
 	for i in _wheel_pivots.size():
+		var piv := _wheel_pivots[i]
+		if i < _wheel_y0.size():
+			var y0 := _wheel_y0[i]
+			var w := Vector3(_wheel_x[i], y0, _wheel_z[i])
+			var d := (y0 - body_group.position.y - (basis * w).y) / maxf(basis.y.y, 0.5)
+			piv.position.y = y0 + d
+		var toe := 0.0
+		if physics.damage_left > 0.0 or physics.damage_right > 0.0:
+			# A knocked corner leaves its wheel pointing the wrong way.
+			toe = (physics.damage_right if _wheel_x[i] > 0.0 else physics.damage_left) * 0.3 * signf(_wheel_x[i])
 		if _wheel_is_front[i]:
-			_wheel_pivots[i].rotation.y = physics.steer_angle
-		_wheel_spins[i].rotation.x -= spin_delta
+			# Real F1 steering lock is far smaller than a road car's, so scale it for the eye.
+			piv.rotation.y = physics.steer_angle * (0.5 if spec.open_wheel else 1.0) + toe
+		else:
+			piv.rotation.y = toe * 0.5
+		_wheel_spins[i].rotation.x -= spin_front if _wheel_is_front[i] else spin_rear
+		if i < _blur_faces.size():
+			# Wheel spin rate in rad/s: above ~12 rad/s the spokes would strobe, so fade to a blur.
+			var omega := absf((physics.wheel_speed_front if _wheel_is_front[i] else physics.wheel_speed) / spec.wheel_radius)
+			var blur := smoothstep(10.0, 34.0, omega)
+			for ch in _blur_faces[i].get_children():
+				if ch is MeshInstance3D and ch.material_override != _blur_mats[i]:
+					ch.visible = blur < 0.6
+			_blur_mats[i].albedo_color.a = blur * 0.92
+
+	_apply_damage(physics)
 
 	var braking := physics.brake > 0.08
-	_tail_mat.emission_energy_multiplier = 7.5 if braking else 1.5
+	tail_mat.emission_energy_multiplier = 7.5 if braking else (1.8 if spec.open_wheel else 1.5)
+
+	if steering_wheel != null:
+		steering_wheel.rotation.z = -physics.steer_angle * 2.2
+		for i in arms.size():
+			_place_limb(arms[i], arm_shoulders[i], steering_wheel.transform * arm_hands[i])
+	if head != null:
+		# The driver looks into the corner, leans a little with the g-force and nods under braking.
+		var k_head := clampf(dt * 7.0, 0.0, 1.0)
+		var look := clampf(physics.steer_angle * 1.6 + clampf(physics.g_lat, -4.0, 4.0) * 0.03, -0.6, 0.6)
+		head_yaw = lerpf(head_yaw, look, k_head)
+		head_roll = lerpf(head_roll, clampf(physics.g_lat * 0.02, -0.12, 0.12), k_head)
+		head_pitch = lerpf(head_pitch, clampf(physics.g_long * 0.02, -0.12, 0.08), k_head)
+		head.rotation = Vector3(head_pitch, head_yaw, head_roll)
+	if rear_flap != null:
+		# Z mode (flap up) -> X mode (flat, low drag)
+		rear_flap.rotation_degrees.x = lerpf(flap_closed_deg, flap_open_deg, physics.aero_x)
+	for f: Node3D in front_flaps:
+		f.rotation_degrees.x = lerpf(0.0, 5.0, physics.aero_x)
+
+	if tyre_ring_mat != null and physics.tyres != null:
+		var c := physics.tyres.compound_color()
+		tyre_ring_mat.albedo_color = c
+		tyre_ring_mat.emission = c
+
+	# Tyre smoke: front wheels when locked up, rear wheels when spinning or sliding.
+	if _smoke.size() == 4:
+		var moving := absf(physics.speed) > 4.0
+		for i in 4:
+			var front := i < 2
+			_smoke[i].emitting = moving and ((physics.lock_front > 0.15) if front else (physics.tire_slip > 0.75))
+
+
+## Stretch a unit-height cylinder between two points (arms).
+func _place_limb(mi: MeshInstance3D, a: Vector3, b: Vector3) -> void:
+	var d := b - a
+	var len := d.length()
+	if len < 0.001:
+		return
+	var y := d / len
+	var x := y.cross(Vector3.RIGHT if absf(y.x) < 0.9 else Vector3.UP).normalized()
+	var z := x.cross(y)
+	mi.transform = Transform3D(Basis(x, y * len, z), (a + b) * 0.5)
+
+
+## Soft contact shadow under the car (ambient occlusion between the floor and the road). The
+## real-time sun shadow alone leaves the car looking like it floats; this grounds it.
+func _add_contact_shadow() -> void:
+	var length := spec.wheelbase + 2.3
+	var width := spec.track_half * 2.0 + 0.9
+	var img := Image.create(64, 128, false, Image.FORMAT_RGBA8)
+	for y in 128:
+		for x in 64:
+			# distance to a rounded rectangle, soft edge
+			var px := (float(x) + 0.5) / 64.0 * 2.0 - 1.0
+			var py := (float(y) + 0.5) / 128.0 * 2.0 - 1.0
+			var qx := maxf(absf(px) - 0.45, 0.0)
+			var qy := maxf(absf(py) - 0.7, 0.0)
+			var d := sqrt(qx * qx + qy * qy)
+			var a := clampf(1.0 - d / 0.3, 0.0, 1.0)
+			a = a * a * (3.0 - 2.0 * a)
+			img.set_pixel(x, y, Color(0, 0, 0, a * 0.78))
+	_shadow = Decal.new()
+	_shadow.name = "ContactShadow"
+	_shadow.texture_albedo = ImageTexture.create_from_image(img)
+	_shadow.size = Vector3(width, 0.8, length)
+	_shadow.position = Vector3(0, 0.35, 0.3 if spec.open_wheel else 0.0)
+	_shadow.upper_fade = 0.2
+	_shadow.lower_fade = 0.2
+	add_child(_shadow)
+
+
+func _add_tyre_smoke() -> void:
+	if _wheel_x.size() != 4:
+		return
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.85, 0.85, 0.88, 0.5)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.7, 0.7)
+	quad.material = mat
+	for i in 4:
+		var ps := CPUParticles3D.new()
+		ps.name = "Smoke%d" % i
+		ps.mesh = quad
+		ps.amount = 36
+		ps.lifetime = 1.3
+		ps.local_coords = false
+		ps.emitting = false
+		ps.direction = Vector3(0, 1, 0)
+		ps.spread = 25.0
+		ps.initial_velocity_min = 0.4
+		ps.initial_velocity_max = 1.3
+		ps.gravity = Vector3(0, 0.5, 0)
+		ps.scale_amount_min = 0.5
+		ps.scale_amount_max = 1.3
+		var curve := Curve.new()
+		curve.add_point(Vector2(0, 0.4))
+		curve.add_point(Vector2(1, 1.6))
+		ps.scale_amount_curve = curve
+		var grad := Gradient.new()
+		grad.set_color(0, Color(1, 1, 1, 0.55))
+		grad.set_color(1, Color(1, 1, 1, 0.0))
+		ps.color_ramp = grad
+		ps.position = Vector3(_wheel_x[i], 0.06, _wheel_z[i])
+		add_child(ps)
+		_smoke.append(ps)
+
+
+## Bent bodywork: the front wing droops and tilts toward the side that took the hit, and is gone
+## entirely after a big one; the rear wing sags the same way.
+func _apply_damage(physics: VehiclePhysics) -> void:
+	_set_wing_damage(front_wing, front_wing_pivot, physics.damage_front, physics.damage_left - physics.damage_right)
+	_set_wing_damage(rear_wing, rear_wing_pivot, physics.damage_rear, physics.damage_left - physics.damage_right)
+
+
+func _set_wing_damage(wing: Node3D, pivot: Vector3, dmg: float, lean: float) -> void:
+	if wing == null:
+		return
+	wing.visible = dmg < 0.97
+	var tilt := dmg * 0.32 * (signf(lean) if absf(lean) > 0.02 else 1.0)
+	var b := Basis.from_euler(Vector3(dmg * 0.12, 0.0, tilt))
+	wing.transform = Transform3D(b, pivot - b * pivot + Vector3(0.0, -dmg * 0.07, 0.0))

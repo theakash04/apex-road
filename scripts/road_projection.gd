@@ -6,6 +6,9 @@ extends RefCounted
 ## are interchangeable.
 
 var node_idx: int = 0
+## Arc length along the centre line (m). Only closed circuits fill this in;
+## it drives lap timing and the minimap.
+var s: float = 0.0
 ## Signed distance from the road centre line. Positive = right of travel direction.
 var lat_offset: float = 0.0
 var ground_y: float = 0.0

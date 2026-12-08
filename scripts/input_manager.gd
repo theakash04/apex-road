@@ -7,7 +7,7 @@ extends Node
 ##   W/Up gas   S/Down brake   A/D or Left/Right steer   Space handbrake
 ##   F neutral-rev   Shift boost   E shift up   Q/Ctrl shift down
 ##   C camera   M manual/auto   T traction control   B parking brake   R reset
-##   H toggle HUD
+##   H toggle HUD   N mute   F2 graphics quality   F3 FPS counter
 
 signal shift_requested(delta: int)
 
@@ -27,6 +27,13 @@ const ACTIONS := {
 	"parking_brake": [KEY_B],
 	"reset_car": [KEY_R],
 	"toggle_hud": [KEY_H],
+	"toggle_sound": [KEY_N],
+	"cycle_time": [KEY_Y],
+	"change_tyres": [KEY_P],
+	"change_car": [KEY_K],
+	"start_race": [KEY_ENTER, KEY_KP_ENTER, KEY_G],
+	"cycle_quality": [KEY_F2],
+	"toggle_fps": [KEY_F3],
 }
 
 
@@ -57,11 +64,24 @@ static func register_actions() -> void:
 		"shift_down": JOY_BUTTON_LEFT_SHOULDER,
 		"cycle_cam": JOY_BUTTON_Y,
 		"reset_car": JOY_BUTTON_BACK,
+		"start_race": JOY_BUTTON_X,
 	}
 	for action: String in pad_buttons:
 		var ev := InputEventJoypadButton.new()
 		ev.button_index = pad_buttons[action] as JoyButton
 		InputMap.action_add_event(action, ev)
+
+
+var _filter := KeyFilter.new()
+
+
+static func _is_analog(v: float) -> bool:
+	var a := absf(v)
+	return a > 0.02 and a < 0.98
+
+
+func reset_filter() -> void:
+	_filter.reset()
 
 
 func _ready() -> void:
@@ -77,15 +97,26 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Current driver inputs in the shape VehiclePhysics.step expects.
 ## Steering: +1 = left, -1 = right (matches the physics convention).
-func sample() -> Dictionary:
+## Keys are eased through `KeyFilter` so a tap is not an instant full-lock/full-throttle input;
+## analogue (gamepad) values that are clearly between 0 and 1 pass straight through.
+func sample(dt: float = 1.0 / 120.0, speed_kmh: float = 0.0) -> Dictionary:
 	var throttle := Input.get_action_strength("gas")
 	var neutral_rev := Input.is_action_pressed("neutral_rev")
 	if neutral_rev:
 		throttle = maxf(throttle, 0.96)
+	var brake := Input.get_action_strength("brake")
+	var steer := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
+	_filter.update(dt, steer, throttle, brake, speed_kmh)
+	if _is_analog(steer):
+		_filter.steer = steer
+	if _is_analog(throttle):
+		_filter.throttle = throttle
+	if _is_analog(brake):
+		_filter.brake = brake
 	return {
-		"throttle": throttle,
-		"brake": Input.get_action_strength("brake"),
-		"steer": Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right"),
+		"throttle": _filter.throttle,
+		"brake": _filter.brake,
+		"steer": _filter.steer,
 		"handbrake": 1.0 if Input.is_action_pressed("handbrake") else 0.0,
 		"neutral_rev": neutral_rev,
 		"boost": Input.is_action_pressed("boost"),

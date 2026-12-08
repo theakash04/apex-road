@@ -14,6 +14,9 @@ const SNAP := 12.0            # strip snaps in multiples of this (keeps posts se
 const POST_SPACING := 4.0
 const BUCKET_LEN := 20.0      # props are bucketed by distance for cheap lookup
 const NODE_LEN := 5.0         # one "road node" every 5 m, like the original
+## The open-wheel cars use rigid barrier contact at `wall_lat`; the test road is an open field for
+## them (so grip tests are not cut short), the road cars keep the original soft guardrails.
+var wall_lat: float = 10000.0
 
 var _strip: Node3D
 var _buckets: Dictionary = {}  # int bucket -> Array[Vector3(x, z, r)]
