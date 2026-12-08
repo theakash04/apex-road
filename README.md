@@ -69,6 +69,8 @@ For the GT3 RS the port reproduces the original's numbers: 0-100 km/h in
 
 ## Roadmap
 
+Full stage-by-stage plan, conventions and a map of the original code: [`docs/PORTING_PLAN.md`](docs/PORTING_PLAN.md) (written so it can be handed to another developer or AI). The original game is kept in `reference/car.html`.
+
 1. **Done:** drive one car on a flat road (physics, chase camera, input, HUD).
 2. Endless procedural road and terrain for one biome (also brings back autopilot).
 3. Time-of-day presets and the other three biomes.
