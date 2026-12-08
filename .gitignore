@@ -1,0 +1,9 @@
+# Godot 4+
+.godot/
+*.translation
+# Exports
+build/
+export_presets.cfg
+# OS / editor
+.DS_Store
+*.tmp

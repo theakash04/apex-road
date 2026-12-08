@@ -1,0 +1,589 @@
+class_name VehiclePhysics
+extends RefCounted
+## Direct port of the VehiclePhysics class in car.html.
+##
+## Not a rigid-body sim: a planar bicycle model (front/rear axle with a
+## Pacejka-style lateral tyre curve), a simple engine/gearbox/turbo model and
+## hand-rolled collision against the road edges and prop colliders. It is
+## stepped at a fixed 120 Hz from Main._physics_process.
+##
+## Conventions (identical to the web version, which is why the maths ports 1:1):
+##   forward = (-sin yaw, 0, -cos yaw)      right = (cos yaw, 0, -sin yaw)
+##   positive steer / yaw rate = turning LEFT (counter-clockwise from above)
+
+# --- Events (audio / particles / camera subscribe to these in later stages) ---
+signal shift_bang(throttle: float, rpm_norm: float)
+signal exhaust_pop(intensity: float)
+signal flame(intensity: float)
+signal collision(power: float, metallic: bool)
+## World-space impact point, for sparks.
+signal impact(position: Vector3, power: float, metallic: bool)
+
+var spec: CarSpec
+
+# Driver aids / toggles
+var manual_trans: bool = false
+## 0 = OFF, 1 = SPORT, 2 = ON
+var tc_mode: int = 1
+var parking_brake: bool = false
+## Global power/drag multiplier (the "speed preset" buttons in the menu).
+var speed_mult: float = 1.0
+
+# Kinematic state
+var pos: Vector3 = Vector3.ZERO
+var vel: Vector3 = Vector3.ZERO
+var yaw: float = 0.0
+var yaw_rate: float = 0.0
+
+var speed: float = 0.0        # signed m/s along the nose
+var wheel_speed: float = 0.0  # m/s, includes wheelspin
+var lat_speed: float = 0.0    # m/s along the right axis
+var steer_angle: float = 0.0
+var steer_input_smooth: float = 0.0
+var throttle: float = 0.0
+var brake: float = 0.0
+var handbrake: float = 0.0
+
+# Drivetrain
+var gear: int = 1  # -1 = reverse, 0 = neutral, 1..n
+var rpm: float = 0.0
+var boost_psi: float = 0.0
+var boost_norm: float = 0.0
+var shift_timer: float = 0.0
+var is_shifting: bool = false
+var pending_gear: int = 1
+var limiter_timer: float = 0.0
+var limiter_cut: bool = false
+
+# Visual / telemetry state
+var pitch: float = 0.0
+var roll: float = 0.0
+var heave: float = 0.0
+var g_lat: float = 0.0
+var g_long: float = 0.0
+var tire_slip: float = 0.0
+var drift_angle_deg: float = 0.0
+var brake_temp: float = 0.0
+
+var current_node_idx: int = 0
+var distance_meters: float = 0.0
+var peak_kmh: float = 0.0
+var off_road: bool = false
+var on_shoulder: bool = false
+var road_normal: Vector3 = Vector3.UP
+
+
+func _init(p_spec: CarSpec) -> void:
+	spec = p_spec
+	reset(Vector3.ZERO, 0.0)
+
+
+func set_car(p_spec: CarSpec) -> void:
+	spec = p_spec
+	rpm = spec.idle_rpm
+	boost_psi = 0.0
+	boost_norm = 0.0
+	gear = 1
+	shift_timer = 0.0
+	brake_temp = 0.0
+
+
+func reset(p_pos: Vector3, p_yaw: float) -> void:
+	pos = p_pos
+	vel = Vector3.ZERO
+	yaw = p_yaw
+	yaw_rate = 0.0
+
+	speed = 0.0
+	wheel_speed = 0.0
+	lat_speed = 0.0
+	steer_angle = 0.0
+	steer_input_smooth = 0.0
+	throttle = 0.0
+	brake = 0.0
+	handbrake = 0.0
+
+	gear = 1
+	rpm = spec.idle_rpm
+	boost_psi = 0.0
+	boost_norm = 0.0
+	shift_timer = 0.0
+	is_shifting = false
+	pending_gear = 1
+	limiter_timer = 0.0
+	limiter_cut = false
+
+	pitch = 0.0
+	roll = 0.0
+	heave = 0.0
+	g_lat = 0.0
+	g_long = 0.0
+	tire_slip = 0.0
+	drift_angle_deg = 0.0
+	brake_temp = 0.0
+
+	current_node_idx = 0
+	distance_meters = 0.0
+	peak_kmh = 0.0
+	off_road = false
+	on_shoulder = false
+	road_normal = Vector3.UP
+
+
+func sample_torque_normalized(p_rpm: float) -> float:
+	var curve: Array = spec.torque_curve
+	if p_rpm <= curve[0][0]:
+		return curve[0][1]
+	for i in range(curve.size() - 1):
+		var r0: float = curve[i][0]
+		var t0: float = curve[i][1]
+		var r1: float = curve[i + 1][0]
+		var t1: float = curve[i + 1][1]
+		if p_rpm <= r1:
+			return lerpf(t0, t1, (p_rpm - r0) / (r1 - r0))
+	return curve[curve.size() - 1][1] * 0.85
+
+
+func request_shift(delta: int) -> void:
+	if is_shifting:
+		return
+	var max_g: int = spec.gears.size()
+	var next_g: int = clampi(gear + delta, -1, max_g)
+	if next_g == gear:
+		return
+	if next_g == -1 and speed > 4.0:
+		return
+
+	pending_gear = next_g
+	is_shifting = true
+	var shift_scale := 1.0
+	if delta < 0 or gear <= 2:
+		shift_scale = 0.45
+	shift_timer = spec.shift_time * shift_scale
+
+	var rpm_norm := clampf((rpm - spec.idle_rpm) / (spec.redline - spec.idle_rpm), 0.0, 1.0)
+	if delta > 0 and next_g > 1:
+		shift_bang.emit(throttle, rpm_norm)
+		if rpm_norm > 0.68 and throttle > 0.45:
+			flame.emit(0.95)
+	elif delta < 0 and next_g >= 1:
+		rpm = minf(spec.redline * 0.96, rpm + 1450.0)
+		exhaust_pop.emit(0.55)
+
+
+## Advance the simulation by `dt` seconds.
+## `input` keys: throttle, brake, steer, handbrake (floats), neutral_rev, boost (bool).
+## `world` must provide: ROAD_HALF, project_onto_road(x, z, idx), get_nearby_colliders(idx).
+func step(dt: float, input: Dictionary, world) -> RoadProjection:
+	var proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
+	current_node_idx = proj.node_idx
+
+	road_normal = road_normal.lerp(proj.up, clampf(dt * 12.0, 0.0, 1.0)).normalized()
+
+	var fwd_x := -sin(yaw)
+	var fwd_z := -cos(yaw)
+	var right_x := cos(yaw)
+	var right_z := -sin(yaw)
+
+	var v_long := vel.x * fwd_x + vel.z * fwd_z
+	var v_lat := vel.x * right_x + vel.z * right_z
+	var abs_speed := Vector2(v_long, v_lat).length()
+
+	var throttle_in: float = input.throttle
+	var brake_in: float = input.brake
+	var steer_in: float = input.steer
+	var handbrake_in: float = input.handbrake
+	var neutral_rev: bool = input.neutral_rev
+
+	# (The "Zen Cruise" autopilot needs the road's node list; it returns in stage 2.)
+
+	throttle = lerpf(throttle, throttle_in, clampf(dt * 18.0, 0.0, 1.0))
+	brake = lerpf(brake, brake_in, clampf(dt * 20.0, 0.0, 1.0))
+	handbrake = handbrake_in
+
+	# ================= SPEED-SENSITIVE STEERING =================
+	# Snappy at low speed, silky at 250 km/h.
+	var high_speed_norm := clampf((abs_speed - 15.0) / 60.0, 0.0, 1.0)
+	var turn_in_rate: float
+	if absf(steer_in) > 0.05:
+		turn_in_rate = lerpf(11.5, 4.4, high_speed_norm)
+	else:
+		turn_in_rate = lerpf(15.0, 10.5, high_speed_norm)
+	steer_input_smooth = lerpf(steer_input_smooth, steer_in, clampf(dt * turn_in_rate, 0.0, 1.0))
+
+	# 0 km/h -> 29 deg, 100 km/h -> ~9.5 deg, 220 km/h -> ~3.8 deg
+	var max_steer := clampf(0.51 / (1.0 + pow(abs_speed / 20.5, 1.48)), 0.044, 0.51)
+
+	# Counter-steer stability assist in SPORT / ON.
+	var slip_angle_body := 0.0
+	if abs_speed > 8.0:
+		slip_angle_body = atan2(v_lat, absf(v_long) + 0.1)
+	var counter_assist_gain := 0.0
+	if tc_mode == 2:
+		counter_assist_gain = 0.42
+	elif tc_mode == 1:
+		counter_assist_gain = 0.24
+	var counter_steer := clampf(slip_angle_body * counter_assist_gain, -0.18, 0.18)
+
+	steer_angle = clampf(steer_input_smooth * max_steer + counter_steer, -0.54, 0.54)
+
+	# ================= GEARBOX & SHIFTING =================
+	if is_shifting:
+		shift_timer -= dt
+		if shift_timer <= 0.0:
+			is_shifting = false
+			gear = pending_gear
+	elif not manual_trans and not neutral_rev:
+		if gear == -1 and throttle > 0.1:
+			gear = 1
+		elif gear >= 1 and brake > 0.1 and v_long <= 0.45 and throttle < 0.05:
+			gear = -1
+		elif gear == 0 and throttle > 0.1:
+			gear = 1
+		elif gear >= 1:
+			var up_rpm: float = spec.redline * lerpf(0.72, 0.94, throttle)
+			var down_frac: float
+			if brake > 0.15:
+				down_frac = 0.46
+			else:
+				down_frac = lerpf(0.22, 0.44, throttle)
+			var down_rpm: float = spec.idle_rpm + (spec.redline - spec.idle_rpm) * down_frac
+			if rpm > up_rpm and gear < spec.gears.size():
+				request_shift(1)
+			elif rpm < down_rpm and gear > 1:
+				request_shift(-1)
+
+	var eff_throttle := throttle
+	var eff_brake := brake
+	if gear == -1 and not manual_trans and brake > 0.1 and throttle < 0.05:
+		eff_throttle = brake * 0.7
+		eff_brake = 0.0
+
+	# ================= ENGINE RPM, TURBO & REV LIMITER =================
+	var active_gear := 0 if neutral_rev else gear
+	var gear_ratio := 0.0
+	if active_gear == -1:
+		gear_ratio = -3.4
+	elif active_gear > 0:
+		gear_ratio = spec.gears[active_gear - 1]
+	var total_ratio := absf(gear_ratio) * spec.final_drive
+
+	if not spec.turbo.is_empty():
+		var rpm_flow := clampf((rpm - 2100.0) / (spec.redline * 0.52), 0.0, 1.15)
+		var target_boost := clampf(eff_throttle * rpm_flow * (0.2 if limiter_cut else 1.0), 0.0, 1.0)
+		var rate: float = spec.turbo.spool_rate if target_boost > boost_norm else 4.2
+		boost_norm = lerpf(boost_norm, target_boost, clampf(dt * rate, 0.0, 1.0))
+		boost_psi = boost_norm * spec.turbo.max_psi
+	else:
+		boost_norm = 0.0
+		boost_psi = 0.0
+
+	if rpm >= spec.redline and gear <= 1:
+		limiter_timer += dt * spec.limiter_hz
+		limiter_cut = int(floorf(limiter_timer)) % 2 == 0
+	else:
+		limiter_cut = false
+		limiter_timer = 0.0
+
+	var base_torque: float = spec.peak_torque * sample_torque_normalized(rpm)
+	var turbo_mult := 1.0
+	if not spec.turbo.is_empty():
+		turbo_mult = 1.0 + boost_norm * spec.turbo.boost_torque_mult
+	var engine_brake_torque: float = -spec.peak_torque * 0.2 * clampf((rpm - spec.idle_rpm) / spec.redline, 0.0, 1.0)
+	var combustion_torque: float
+	if limiter_cut or is_shifting:
+		combustion_torque = engine_brake_torque * 0.6
+	else:
+		combustion_torque = base_torque * turbo_mult * eff_throttle + engine_brake_torque * (1.0 - eff_throttle)
+
+	var wheel_rpm := absf(v_long / spec.wheel_radius) * (60.0 / TAU) * total_ratio
+	var clutch_slip := (
+		active_gear == 0
+		or is_shifting
+		or (absf(v_long) < 7.5 and eff_throttle > 0.25)
+		or (handbrake > 0.5 and spec.drive_type == "RWD")
+	)
+
+	if active_gear == 0 or is_shifting:
+		var free_accel: float = (combustion_torque * 14.5 - (rpm - spec.idle_rpm) * 0.85) / spec.flywheel_inertia
+		rpm += free_accel * dt
+	elif clutch_slip:
+		var target_rpm := maxf(wheel_rpm, spec.idle_rpm + eff_throttle * (spec.redline * 0.62))
+		rpm = lerpf(rpm, target_rpm, clampf(dt * 11.0, 0.0, 1.0))
+		if eff_throttle > 0.5 and rpm < spec.redline:
+			rpm += (combustion_torque * 5.2 / spec.flywheel_inertia) * dt
+	else:
+		var coupled_rpm := maxf(spec.idle_rpm * 0.92, wheel_rpm)
+		rpm = lerpf(rpm, coupled_rpm, clampf(dt * 28.0, 0.0, 1.0))
+	rpm = clampf(rpm, spec.idle_rpm * 0.86, spec.max_rpm)
+
+	# ================= SURFACE & AERO BALANCE =================
+	var abs_lat := absf(proj.lat_offset)
+	on_shoulder = abs_lat > world.ROAD_HALF - 0.4 and abs_lat <= world.ROAD_HALF + 2.4
+	off_road = abs_lat > world.ROAD_HALF + 2.4
+
+	var surface_grip := 1.0
+	if off_road:
+		surface_grip = 0.64
+	elif on_shoulder:
+		surface_grip = 0.88
+
+	# Downforce is split 38% front / 62% rear.
+	var downforce_n: float = spec.downforce * 0.5 * 1.225 * abs_speed * abs_speed * 2.25
+	var static_n: float = spec.mass * 9.81
+
+	var weight_shift_long := clampf(g_long * 0.13, -0.2, 0.2)
+	var front_static_frac := clampf(0.48 - weight_shift_long, 0.3, 0.66)
+	var front_normal_n := static_n * front_static_frac + downforce_n * 0.38
+	var rear_normal_n := static_n * (1.0 - front_static_frac) + downforce_n * 0.62
+	var total_normal_n := front_normal_n + rear_normal_n
+
+	# Longitudinal drive force
+	var drive_force := 0.0
+	if active_gear != 0 and not is_shifting:
+		var wheel_torque: float = combustion_torque * gear_ratio * spec.final_drive * 0.89 * speed_mult
+		drive_force = wheel_torque / spec.wheel_radius
+		if input.boost and eff_throttle > 0.1:
+			drive_force *= 1.65
+			if randf() < 0.35:
+				flame.emit(0.85)
+
+	# Traction control (OFF / SPORT / ON)
+	var drive_grip_limit: float
+	if spec.drive_type == "AWD":
+		drive_grip_limit = total_normal_n * spec.grip_rear * surface_grip
+	else:
+		drive_grip_limit = rear_normal_n * spec.grip_rear * surface_grip
+	var wheel_spin_slip := 0.0
+	if absf(drive_force) > drive_grip_limit:
+		var excess := (absf(drive_force) - drive_grip_limit) / drive_grip_limit
+		if tc_mode == 2:
+			drive_force = signf(drive_force) * drive_grip_limit * 0.98
+		elif tc_mode == 1:
+			drive_force = signf(drive_force) * drive_grip_limit * (1.0 + minf(excess, 0.25) * 0.32)
+			wheel_spin_slip = excess * 0.42
+		else:
+			drive_force = signf(drive_force) * drive_grip_limit * 0.95
+			wheel_spin_slip = excess * 0.92
+
+	# Braking & rotor heat
+	var brake_sign := -signf(v_long) if absf(v_long) > 0.2 else 0.0
+	var brake_force_n: float = eff_brake * spec.brake_force * brake_sign
+	var handbrake_force_n: float = handbrake * spec.brake_force * 0.48 * brake_sign
+
+	var brake_heat_gain := eff_brake * clampf(abs_speed / 30.0, 0.0, 1.6) * 0.55
+	brake_temp = clampf(brake_temp + (brake_heat_gain - brake_temp * 0.28) * dt, 0.0, 1.3)
+
+	# Aero drag + rolling resistance + road-grade gravity
+	var drag_force: float = (-0.5 * 1.225 * spec.drag_coeff * 2.12 * 0.62 * v_long * absf(v_long)) / pow(speed_mult, 2.2)
+	var rolling_res := -v_long * (82.0 if off_road else 14.0)
+	var slope_gravity: float = -spec.mass * 9.81 * (fwd_x * proj.tangent.x + fwd_z * proj.tangent.z) * proj.tangent.y
+	var total_long_force := drive_force + brake_force_n + handbrake_force_n + drag_force + rolling_res + slope_gravity
+
+	# ================= BICYCLE MODEL: TYRE SLIP ANGLES =================
+	const LF := 1.36
+	const LR := 1.36
+	var min_v := maxf(absf(v_long), 3.0)
+
+	var alpha_f := atan2(v_lat + yaw_rate * LF, min_v) - steer_angle * (1.0 if v_long >= -0.2 else -1.0)
+	var alpha_r := atan2(v_lat - yaw_rate * LR, min_v)
+
+	var ref_axle_n := static_n * 0.5
+
+	# Combined-slip utilisation per axle (trail braking, power oversteer)
+	var front_long_force := brake_force_n * 0.65 + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
+	var rear_long_force := brake_force_n * 0.35 + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
+	var front_long_util := absf(front_long_force) / maxf(front_normal_n * spec.grip_front * surface_grip, 1.0)
+	var rear_long_util := absf(rear_long_force) / maxf(rear_normal_n * spec.grip_rear * surface_grip, 1.0)
+
+	var rear_grip_eff := spec.grip_rear
+	if handbrake > 0.2:
+		rear_grip_eff *= 0.34
+	elif spec.drive_type == "RWD" and wheel_spin_slip > 0.18:
+		rear_grip_eff *= clampf(1.0 - wheel_spin_slip * 0.34, 0.58, 1.0)
+
+	var lat_force_f := _pacejka(alpha_f, spec.grip_front, front_normal_n, 6.8, front_long_util, surface_grip, ref_axle_n)
+	var lat_force_r := _pacejka(alpha_r, rear_grip_eff, rear_normal_n, 7.2, rear_long_util, surface_grip, ref_axle_n)
+
+	# Banked-road gravity assist
+	var right_dot_road_right := right_x * proj.right.x + right_z * proj.right.z
+	var bank_gravity_lat: float = -spec.mass * 9.81 * proj.right.y * right_dot_road_right
+
+	# Speed-proportional yaw damping (stops high-speed fish-tailing)
+	var stab_gain := 0.08
+	if tc_mode == 2:
+		stab_gain = 0.72
+	elif tc_mode == 1:
+		stab_gain = 0.36
+	var speed_yaw_stabilizer := 1.0 + high_speed_norm * 1.45
+	var yaw_damp: float = -yaw_rate * spec.mass * 3.1 * (0.45 + stab_gain) * speed_yaw_stabilizer
+
+	var accel_long: float = total_long_force / spec.mass
+	var accel_lat: float = (lat_force_f * cos(steer_angle) + lat_force_r + bank_gravity_lat) / spec.mass
+	var iz: float = spec.mass * 1.56
+	var yaw_accel: float = (lat_force_f * LF * cos(steer_angle) - lat_force_r * LR + yaw_damp) / iz
+
+	v_long += accel_long * dt
+	v_lat += accel_lat * dt
+	yaw_rate += yaw_accel * dt
+
+	# Subtle lateral damping at speed when steering is straight and not handbraking
+	if tc_mode > 0 and absf(steer_in) < 0.05 and handbrake < 0.1 and abs_speed > 25.0:
+		v_lat *= pow(0.18 if tc_mode == 2 else 0.42, dt)
+
+	if parking_brake or (
+		abs_speed < 1.1
+		and eff_throttle < 0.05
+		and (eff_brake > 0.08 or handbrake > 0.1 or absf(v_long) < 0.2)
+	):
+		v_long *= pow(0.005, dt)
+		v_lat *= pow(0.005, dt)
+		yaw_rate *= pow(0.005, dt)
+		if absf(v_long) < 0.08:
+			v_long = 0.0
+		if absf(v_lat) < 0.08:
+			v_lat = 0.0
+
+	yaw += yaw_rate * dt
+	var new_fwd_x := -sin(yaw)
+	var new_fwd_z := -cos(yaw)
+	var new_right_x := cos(yaw)
+	var new_right_z := -sin(yaw)
+	vel.x = new_fwd_x * v_long + new_right_x * v_lat
+	vel.z = new_fwd_z * v_long + new_right_z * v_lat
+
+	# Advance position
+	var prev_x := pos.x
+	var prev_z := pos.z
+	pos.x += vel.x * dt
+	pos.z += vel.z * dt
+
+	# ================= COLLISIONS =================
+	const CAR_RADIUS := 1.18
+
+	# 1. Circle-vs-circle against boulders / tree trunks / props. Each collider is Vector3(x, z, radius).
+	var colliders: Array = world.get_nearby_colliders(current_node_idx)
+	for col: Vector3 in colliders:
+		var dx := pos.x - col.x
+		var dz := pos.z - col.y
+		var min_dist := CAR_RADIUS + col.z
+		var d2 := dx * dx + dz * dz
+		if d2 < min_dist * min_dist and d2 > 0.0001:
+			var dist := sqrt(d2)
+			var nx := dx / dist
+			var nz := dz / dist
+			# Hard push-out so the car can never enter a rock or tree.
+			var overlap := min_dist - dist
+			pos.x += nx * (overlap + 0.04)
+			pos.z += nz * (overlap + 0.04)
+
+			var vn := vel.x * nx + vel.z * nz
+			if vn < 0.0:
+				# Elastic glancing bounce + energy scrub
+				var bounce := 1.32
+				vel.x -= nx * vn * bounce
+				vel.z -= nz * vn * bounce
+				vel *= 0.76
+				yaw_rate += (randf() - 0.5) * 0.4
+				var impact_power := clampf(absf(vn) / 18.0, 0.2, 1.0)
+				collision.emit(impact_power, false)
+				impact.emit(Vector3(pos.x - nx * CAR_RADIUS, pos.y + 0.55, pos.z - nz * CAR_RADIUS), impact_power, false)
+
+	# 2. Guardrail & cliff-embankment collision
+	var post_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
+	var sign_lat := signf(post_proj.lat_offset) if post_proj.lat_offset != 0.0 else 1.0
+	var has_rail_on_side := post_proj.has_left_rail if sign_lat < 0.0 else post_proj.has_right_rail
+
+	# Rail sits at ROAD_HALF + 0.65 m, so with a ~1 m half-width the car touches at ROAD_HALF - 0.35.
+	# Open embankments stop at ROAD_HALF + 3.4 or wherever the slope exceeds 0.38.
+	var max_allowed_lat: float = world.ROAD_HALF - 0.3 if has_rail_on_side else world.ROAD_HALF + 3.4
+	var hit_steep_mountain: bool = (
+		not has_rail_on_side
+		and absf(post_proj.lat_offset) > world.ROAD_HALF + 1.8
+		and post_proj.lat_slope > 0.38
+	)
+
+	if absf(post_proj.lat_offset) > max_allowed_lat or hit_steep_mountain:
+		var limit := max_allowed_lat
+		if hit_steep_mountain:
+			limit = minf(absf(post_proj.lat_offset) - 0.12, max_allowed_lat)
+		var excess := absf(post_proj.lat_offset) - limit
+		if excess > 0.0:
+			pos.x -= post_proj.right.x * sign_lat * (excess + 0.08)
+			pos.z -= post_proj.right.z * sign_lat * (excess + 0.08)
+		var v_dot_right := vel.x * post_proj.right.x + vel.z * post_proj.right.z
+		if v_dot_right * sign_lat > 0.0:
+			var impact_spd := absf(v_dot_right)
+			if impact_spd > 1.5:
+				# Glancing rail deflection on a real hit
+				vel.x -= post_proj.right.x * v_dot_right * 1.28
+				vel.z -= post_proj.right.z * v_dot_right * 1.28
+				vel *= 0.98 if has_rail_on_side else 0.92
+				yaw_rate *= 0.6
+			else:
+				# Smooth wall-slide + gentle separation so the car never feels glued
+				var sep := maxf(0.6, impact_spd * 0.35)
+				vel.x -= post_proj.right.x * (v_dot_right + sign_lat * sep)
+				vel.z -= post_proj.right.z * (v_dot_right + sign_lat * sep)
+				vel *= 1.0 - minf(0.12 * dt, 0.015)
+
+			# Gently align the nose with the road unless the player steers away from the rail
+			if steer_angle * sign_lat >= -0.02:
+				var tang_yaw := atan2(-post_proj.tangent.x, -post_proj.tangent.z)
+				var yaw_err := wrapf(tang_yaw - yaw, -PI, PI)
+				if absf(yaw_err) > PI * 0.5:
+					yaw_err = yaw_err - PI if yaw_err > 0.0 else yaw_err + PI
+				yaw += yaw_err * clampf(dt * 2.2, 0.0, 0.14)
+
+			if impact_spd > 2.2:
+				var pwr := clampf(impact_spd / 16.0, 0.2, 1.0)
+				collision.emit(pwr, has_rail_on_side)
+				impact.emit(Vector3(
+					pos.x + post_proj.right.x * sign_lat * 0.95,
+					post_proj.ground_y + 0.55,
+					pos.z + post_proj.right.z * sign_lat * 0.95), pwr, has_rail_on_side)
+
+	# Final ground snap after collision resolution
+	var final_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
+	pos.y = final_proj.ground_y
+
+	# ================= TELEMETRY, G-FORCES, SUSPENSION MOTION =================
+	var moved := Vector2(pos.x - prev_x, pos.z - prev_z).length()
+	distance_meters += moved
+	speed = vel.x * new_fwd_x + vel.z * new_fwd_z
+	wheel_speed = speed + wheel_spin_slip * 12.0
+	lat_speed = vel.x * new_right_x + vel.z * new_right_z
+	peak_kmh = maxf(peak_kmh, absf(speed) * 3.6)
+
+	g_long = lerpf(g_long, clampf(accel_long / 9.81, -2.0, 2.0), clampf(dt * 12.0, 0.0, 1.0))
+	g_lat = lerpf(g_lat, clampf((accel_lat + speed * yaw_rate) / 9.81, -2.2, 2.2), clampf(dt * 12.0, 0.0, 1.0))
+
+	var target_pitch := clampf(g_long * 0.034, -0.052, 0.052)
+	var target_roll := clampf(-g_lat * 0.044, -0.07, 0.07)
+	var ripple_amp := 0.0022
+	if off_road:
+		ripple_amp = 0.026
+	elif on_shoulder:
+		ripple_amp = 0.011
+	var road_ripple := ripple_amp * sin(distance_meters * 2.4) * clampf(abs_speed / 25.0, 0.0, 1.0)
+
+	pitch = lerpf(pitch, target_pitch, clampf(dt * 10.0, 0.0, 1.0))
+	roll = lerpf(roll, target_roll, clampf(dt * 10.0, 0.0, 1.0))
+	heave = lerpf(heave, road_ripple - absf(g_long) * 0.011, clampf(dt * 14.0, 0.0, 1.0))
+
+	var slip_ang := maxf(absf(alpha_f), absf(alpha_r))
+	tire_slip = clampf(
+		slip_ang * 2.5 + wheel_spin_slip * 0.9 + (0.72 if handbrake > 0.5 and abs_speed > 6.0 else 0.0),
+		0.0, 1.5)
+	drift_angle_deg = rad_to_deg(atan2(lat_speed, absf(speed) + 0.1)) if abs_speed > 7.0 else 0.0
+	drift_angle_deg = absf(drift_angle_deg)
+
+	return final_proj
+
+
+## Smooth progressive Pacejka-style lateral grip curve with tyre load sensitivity.
+func _pacejka(alpha: float, grip: float, normal_n: float, stiffness: float, long_util: float, surface_grip: float, ref_axle_n: float) -> float:
+	var load_sens := clampf(pow(maxf(normal_n, 100.0) / ref_axle_n, -0.12), 0.78, 1.15)
+	var friction_circle := sqrt(maxf(0.18, 1.0 - minf(0.82, long_util * long_util)))
+	var peak := normal_n * grip * surface_grip * load_sens * friction_circle
+	return -peak * sin(1.36 * atan(stiffness * alpha))
