@@ -1,6 +1,6 @@
 class_name CircuitWorld
 extends Node3D
-## Stage 2: a closed real-world circuit (Buddh International Circuit) behind the
+## Stage 2: a closed real-world circuit (see CircuitCatalog) behind the
 ## same "world interface" the flat test road had, so VehiclePhysics, the camera
 ## and the HUD are unchanged:
 ##   ROAD_HALF, project_onto_road(x, z, idx), get_nearby_colliders(idx)
@@ -13,9 +13,12 @@ const ROAD_HALF := 6.6
 ## Lateral distance of the barrier face from the centre line (the wall the cars hit).
 const WALL_LAT := 11.0
 var wall_lat: float = WALL_LAT
-const TRACK_PATH := "res://data/buddh_centerline.json"
-## The start/finish line sits this far before Turn 1 (the end of the main straight).
-const LINE_BEFORE_TURN1 := 400.0
+## The start/finish line sits this far before Turn 1 (the end of the main straight); set per circuit.
+var line_before_turn1: float = 400.0
+var circuit_id: String = CircuitCatalog.DEFAULT_ID
+## An open road (CircuitCatalog `open_road`): no barriers, stands or pit lane, and the invisible limit is far away.
+var open_road: bool = false
+const OPEN_ROAD_WALL_LAT := 70.0
 ## The car starts this far behind the line, so lap 1 begins at the first crossing.
 const GRID_BEHIND_LINE := 12.0
 const WINDOW := 16               # nodes searched either side of the hint
@@ -27,18 +30,26 @@ var _visuals: CircuitVisuals
 var _scenery: Scenery
 
 
-func _init() -> void:
-	data = TrackData.load_json(TRACK_PATH)
-	start_s = data.length - LINE_BEFORE_TURN1
+func _init(p_circuit_id: String = CircuitCatalog.DEFAULT_ID) -> void:
+	var info := CircuitCatalog.by_id(p_circuit_id)
+	circuit_id = info.id
+	line_before_turn1 = info.line_before_turn1
+	open_road = bool(info.get("open_road", false))
+	if open_road:
+		wall_lat = OPEN_ROAD_WALL_LAT
+	data = TrackData.load_json(info.path)
+	start_s = data.length - line_before_turn1
 
 
 func _ready() -> void:
 	_visuals = CircuitVisuals.new()
 	_visuals.name = "Visuals"
+	_visuals.open_road = open_road
 	add_child(_visuals)
 	_visuals.build(data, start_s)
 	_scenery = Scenery.new()
 	_scenery.name = "Scenery"
+	_scenery.open_road = open_road
 	add_child(_scenery)
 	_scenery.build(data, start_s)
 
@@ -52,6 +63,33 @@ func set_quality(p: Dictionary) -> void:
 func follow(car_pos: Vector3) -> void:
 	_visuals.follow(car_pos)
 	_scenery.follow(car_pos)
+
+
+## Barrier faces for a car at arc length `s` and lateral offset `lat`: x = left face (negative),
+## y = right face. The pit lane changes the left one: widened at the entry and exit ramps, and the
+## pit wall between them (a car on the track side of it is stopped by the pit wall, a car in the pit
+## lane is held between the pit wall and the garages).
+func wall_limits(s: float, lat: float) -> Vector2:
+	if open_road:
+		return Vector2(-wall_lat, wall_lat)
+	var r := PitLane.rel(s, start_s, data.length)
+	var left := -wall_lat
+	var right := wall_lat
+	if PitLane.in_zone(r):
+		left = -maxf(wall_lat, PitLane.tarmac_left(r))
+		if PitLane.has_wall(r):
+			if lat > -PitLane.WALL_MID:
+				left = -PitLane.WALL_IN
+			else:
+				right = -PitLane.WALL_OUT
+				left = -PitLane.GARAGE_LAT
+	return Vector2(left, right)
+
+
+func is_pit_paved(s: float, lat: float) -> bool:
+	if open_road:
+		return false
+	return PitLane.is_paved(PitLane.rel(s, start_s, data.length), lat)
 
 
 ## Where the car sits on the starting grid: world position and yaw.

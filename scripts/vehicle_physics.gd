@@ -72,12 +72,14 @@ var peak_kmh: float = 0.0
 var off_road: bool = false
 var on_shoulder: bool = false
 var road_normal: Vector3 = Vector3.UP
-## 0..1, how far the active aero is in low-drag X mode (F1 only).
+## 0..1, how far the active aero is in low-drag X mode (open-wheel cars only).
 var aero_x: float = 0.0
 ## Engine output scale (a cold engine makes less power; see RaceStart). 1.0 = full power.
 var power_scale: float = 1.0
 ## Launch clutch: the car cannot move but the engine can rev (grid start procedure).
 var launch_hold: bool = false
+## Free practice can switch crash damage off.
+var damage_enabled: bool = true
 ## Tyre temperature, wear and compound (null for cars without the tyre model).
 var tyres: TyreModel
 ## Front lock-up under braking, 0..1.
@@ -134,6 +136,7 @@ func set_car(p_spec: CarSpec) -> void:
 
 
 func reset(p_pos: Vector3, p_yaw: float) -> void:
+	parking_brake = false
 	pos = p_pos
 	vel = Vector3.ZERO
 	yaw = p_yaw
@@ -377,6 +380,9 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	var abs_lat := absf(proj.lat_offset)
 	on_shoulder = abs_lat > world.ROAD_HALF - 0.4 and abs_lat <= world.ROAD_HALF + 2.4
 	off_road = abs_lat > world.ROAD_HALF + 2.4
+	if off_road and world.has_method("is_pit_paved") and world.is_pit_paved(proj.s, proj.lat_offset):
+		on_shoulder = false      # the pit lane is tarmac, not run-off
+		off_road = false
 
 	var surface_grip := 1.0
 	if off_road:
@@ -392,14 +398,14 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		gf *= tyres.grip_front()
 		gr *= tyres.grip_rear()
 
-	# Active aero (2026 F1): X mode on a flat-out straight, Z mode everywhere else.
+	# Active aero (2026-style rules): X mode on a flat-out straight, Z mode everywhere else.
 	var want_x := 0.0
 	if spec.active_aero and eff_throttle > 0.85 and eff_brake < 0.05 and absf(steer_in) < 0.12 \
 			and absf(g_lat) < 0.45 and abs_speed > 42.0 and gear >= 3:
 		want_x = 1.0
-	elif spec.drs and input.boost and eff_throttle > 0.85 and eff_brake < 0.05 and absf(steer_in) < 0.25 \
+	elif spec.flap and input.boost and eff_throttle > 0.85 and eff_brake < 0.05 and absf(steer_in) < 0.25 \
 			and abs_speed > 40.0 and gear >= 3:
-		want_x = 1.0   # DRS: the driver opens the flap on a straight
+		want_x = 1.0   # Flap: the driver opens the flap on a straight
 	aero_x = lerpf(aero_x, want_x, clampf(dt * (7.0 if want_x > aero_x else 12.0), 0.0, 1.0))
 	var downforce_n: float = spec.downforce * (1.0 - spec.x_mode_downforce * aero_x) * 0.5 * 1.225 * abs_speed * abs_speed * 2.25
 	downforce_n *= 1.0 - 0.4 * damage_front - 0.2 * damage_rear   # broken wings = less downforce
@@ -407,8 +413,8 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 
 	var weight_shift_long := clampf(g_long * 0.13, -0.2, 0.2)
 	var front_static_frac := clampf(spec.front_weight - weight_shift_long, 0.3, 0.66)
-	var front_normal_n := static_n * front_static_frac + downforce_n * 0.38
-	var rear_normal_n := static_n * (1.0 - front_static_frac) + downforce_n * 0.62
+	var front_normal_n := static_n * front_static_frac + downforce_n * spec.aero_front_share
+	var rear_normal_n := static_n * (1.0 - front_static_frac) + downforce_n * (1.0 - spec.aero_front_share)
 	var total_normal_n := front_normal_n + rear_normal_n
 
 	# Longitudinal drive force
@@ -450,7 +456,7 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	if tyres != null and brake_force_n != 0.0:
 		var f_lim: float = front_normal_n * gf * surface_grip
 		var r_lim: float = rear_normal_n * gr * surface_grip
-		var usable := minf(f_lim / 0.65, r_lim / 0.35)
+		var usable := minf(f_lim / spec.brake_bias, r_lim / (1.0 - spec.brake_bias))
 		var demand := absf(brake_force_n)
 		if demand > usable:
 			var applied := usable
@@ -481,8 +487,8 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	var ref_axle_n := static_n * 0.5
 
 	# Combined-slip utilisation per axle (trail braking, power oversteer)
-	var front_long_force := brake_force_n * 0.65 + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
-	var rear_long_force := brake_force_n * 0.35 + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
+	var front_long_force := brake_force_n * spec.brake_bias + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
+	var rear_long_force := brake_force_n * (1.0 - spec.brake_bias) + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
 	var front_long_util := absf(front_long_force) / maxf(front_normal_n * gf * surface_grip, 1.0)
 	var rear_long_util := absf(rear_long_force) / maxf(rear_normal_n * gr * surface_grip, 1.0)
 
@@ -587,7 +593,7 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 				impact.emit(Vector3(pos.x - nx * CAR_RADIUS, pos.y + 0.55, pos.z - nz * CAR_RADIUS), impact_power, false)
 
 	# 2. Guardrail & cliff-embankment collision
-	if spec.open_wheel:
+	if spec.open_wheel or spec.circuit_car:
 		_wall_collision(dt, world, lf, lr, iz)
 	else:
 		var post_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
@@ -700,10 +706,16 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 	wall_contact = false
 	var proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)
 	var wall: float = world.wall_lat if "wall_lat" in world else world.ROAD_HALF + 4.4
-	if absf(proj.lat_offset) < wall - 3.8:
+	# Barrier faces as lateral positions: x = the left one (negative), y = the right one. The circuit
+	# changes them around the pit lane (pit wall, widened run at the entry and exit).
+	var lim := Vector2(-wall, wall)
+	if world.has_method("wall_limits"):
+		lim = world.wall_limits(proj.s, proj.lat_offset)
+	if proj.lat_offset > lim.x + 3.8 and proj.lat_offset < lim.y - 3.8:
 		return   # nowhere near a wall
 
 	var hw := spec.track_half + spec.tyre_width_front * 0.5
+	var hw_rear := spec.track_half + spec.tyre_width_rear * 0.5      # the rear tyres are wider
 	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0.0, -sin(yaw))
 	# Contact points in the car frame (side, along the nose): the CG is the origin.
@@ -711,7 +723,7 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 	var spots: Array[Vector2] = [
 		Vector2(-hw * 0.92, lf + 1.0), Vector2(hw * 0.92, lf + 1.0),    # front wing tips
 		Vector2(-hw, lf), Vector2(hw, lf),                              # front tyres
-		Vector2(-hw, -lr), Vector2(hw, -lr),                            # rear tyres
+		Vector2(-hw_rear, -lr), Vector2(hw_rear, -lr),                  # rear tyres
 		Vector2(-hw * 0.5, -lr - 1.0), Vector2(hw * 0.5, -lr - 1.0),    # rear wing
 	]
 	for sp in spots:
@@ -722,17 +734,19 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 	for iter in 4:
 		var worst := -1
 		var worst_pen := 0.0
+		var sgn := 1.0
 		for i in pts.size():
 			var lat := center_lat + pts[i].dot(proj.right)
-			var pen := absf(lat) - wall
+			var pen_r := lat - lim.y
+			var pen_l := lim.x - lat
+			var pen := maxf(pen_r, pen_l)
 			if pen > worst_pen:
 				worst_pen = pen
 				worst = i
+				sgn = 1.0 if pen_r >= pen_l else -1.0
 		if worst < 0:
 			break
 		var o := pts[worst]
-		var lat_w := center_lat + o.dot(proj.right)
-		var sgn := signf(lat_w)
 		var n := -proj.right * sgn          # points from the wall back onto the track
 		n.y = 0.0
 		var push := worst_pen + 0.004
@@ -768,9 +782,12 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 		var hit := pow(clampf(closing / 38.0, 0.0, 1.0), 1.25) * 0.5
 		hit += clampf(absf(vt) / 80.0, 0.0, 0.25) * dt * 0.6       # grinding along it wears things away
 		var along := spots[worst].y
-		if along > lf + 0.5:
+		if not damage_enabled:
+			hit = 0.0
+		var cut := 0.5
+		if along > lf + cut:
 			damage_front = minf(1.0, damage_front + hit)
-		elif along < -lr - 0.5:
+		elif along < -lr - cut:
 			damage_rear = minf(1.0, damage_rear + hit)
 		if sgn < 0.0:
 			damage_left = minf(1.0, damage_left + hit * (0.5 if absf(along) > lf * 0.8 else 1.0))

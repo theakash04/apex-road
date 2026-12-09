@@ -32,6 +32,8 @@ const TEX_GRASS_N := preload("res://assets/textures/leafy_grass_nor_1k.jpg")
 var _d: TrackData
 var _start_s: float = 0.0
 var _ground: MeshInstance3D
+## An open road: no walls, start gantry or pit lane.
+var open_road: bool = false
 
 
 func build(data: TrackData, start_s: float) -> void:
@@ -41,13 +43,22 @@ func build(data: TrackData, start_s: float) -> void:
 	var half := CircuitWorld.ROAD_HALF
 	_add_mesh("Asphalt", _ribbon(-half, half, 0.0), _road_material(0))
 	var gravel := _road_material(2)
-	_add_mesh("GravelLeft", _ribbon(-GRAVEL_OUT, -half, 0.0), gravel)
+	var off_pit := _pit_mask(false)       # the pit lane replaces the left run-off beside the main straight
+	_add_mesh("GravelLeft", _ribbon(-GRAVEL_OUT, -half, 0.0, off_pit), gravel)
 	_add_mesh("GravelRight", _ribbon(half, GRAVEL_OUT, 0.0), gravel)
 	var kerb := _road_material(1)
 	var mask := _kerb_mask()
-	_add_mesh("KerbLeft", _ribbon(-half - KERB_WIDTH, -half, 0.012, mask), kerb)
+	var left_mask := PackedByteArray()
+	left_mask.resize(mask.size())
+	for i in mask.size():
+		left_mask[i] = mask[i] & off_pit[i]
+	_add_mesh("KerbLeft", _ribbon(-half - KERB_WIDTH, -half, 0.012, left_mask), kerb)
 	_add_mesh("KerbRight", _ribbon(half, half + KERB_WIDTH, 0.012, mask), kerb)
+	if open_road:
+		_add_lane_markings()
+		return
 	_add_walls()
+	_add_pit_lane()
 	_add_gantry()
 
 
@@ -129,6 +140,9 @@ func _ribbon(lat_a: float, lat_b: float, y: float, mask: PackedByteArray = Packe
 
 func _to_mesh(verts: PackedVector3Array, normals: PackedVector3Array, uvs: PackedVector2Array,
 		colors: PackedColorArray, idx: PackedInt32Array) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	if idx.is_empty():
+		return mesh      # nothing to draw (for example, no kerbs on a road with only gentle bends)
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -138,7 +152,6 @@ func _to_mesh(verts: PackedVector3Array, normals: PackedVector3Array, uvs: Packe
 	if not colors.is_empty():
 		arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_INDEX] = idx
-	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
 
@@ -167,6 +180,8 @@ func _add_walls() -> void:
 	var red := Color(0.72, 0.08, 0.07)
 	for side: float in [-1.0, 1.0]:
 		for i in n:
+			if side < 0.0 and (PitLane.has_wall(_rel(i)) or PitLane.has_wall(_rel(i + 1))):
+				continue      # the garages stand there
 			var col := red if floori(float(i) / WALL_BLOCK) % 2 == 0 else white
 			var base := verts.size()
 			var inner_n := Vector3.ZERO
@@ -175,8 +190,11 @@ func _add_walls() -> void:
 				var yw := _d.yaw[k]
 				var r := Vector2(cos(yw), -sin(yw))
 				var c := Vector2(_d.px[k], _d.pz[k])
-				var face := c + r * (side * WALL_LAT)
-				var back := c + r * (side * (WALL_LAT + WALL_DEPTH))
+				var wl := WALL_LAT
+				if side < 0.0:
+					wl = maxf(WALL_LAT, PitLane.tarmac_left(_rel(k)))
+				var face := c + r * (side * wl)
+				var back := c + r * (side * (wl + WALL_DEPTH))
 				inner_n = Vector3(-r.x * side, 0.0, -r.y * side)
 				# inner face: bottom, top; then the top cap: front edge, back edge
 				verts.append(Vector3(face.x, 0.0, face.y))
@@ -215,27 +233,278 @@ func _add_gantry() -> void:
 	screen.emission = Color(1.0, 0.18, 0.12)
 	screen.emission_energy_multiplier = 1.6
 
-	var reach := WALL_LAT + 1.4
-	for side: float in [-1.0, 1.0]:
-		var pillar := MeshInstance3D.new()
-		var pm := BoxMesh.new()
-		pm.size = Vector3(0.6, 7.0, 0.6)
-		pillar.mesh = pm
-		pillar.material_override = steel
-		pillar.position = Vector3(side * reach, 3.5, 0.0)
-		root.add_child(pillar)
+	# The span runs from the right-hand barrier across the track and the pit lane to the garage roofs.
+	var right_x := WALL_LAT + 1.4
+	var left_x := -(PitLane.GARAGE_LAT + 0.8)
+	var centre_x := (right_x + left_x) * 0.5
+	var span := right_x - left_x
+	var pillar := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(0.6, 7.0, 0.6)
+	pillar.mesh = pm
+	pillar.material_override = steel
+	pillar.position = Vector3(right_x, 3.5, 0.0)
+	root.add_child(pillar)
 	var beam := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(reach * 2.0 + 0.6, 1.3, 0.8)
+	bm.size = Vector3(span + 0.6, 1.3, 0.8)
 	beam.mesh = bm
 	beam.material_override = steel
-	beam.position = Vector3(0.0, 6.6, 0.0)
+	beam.position = Vector3(centre_x, 6.6, 0.0)
 	root.add_child(beam)
 	var strip := MeshInstance3D.new()
 	var sm := BoxMesh.new()
-	sm.size = Vector3(reach * 1.6, 0.35, 0.1)
+	sm.size = Vector3(span * 0.8, 0.35, 0.1)
 	strip.mesh = sm
 	strip.material_override = screen
-	strip.position = Vector3(0.0, 6.6, 0.45)
+	strip.position = Vector3(centre_x, 6.6, 0.45)
 	strip.rotation.y = PI  # emissive face looks back at oncoming cars
 	root.add_child(strip)
+
+
+# ---------------------------------------------------------------- pit lane
+
+func _rel(i: int) -> float:
+	return PitLane.rel(float(i) * _d.ds, _start_s, _d.length)
+
+
+## 1 for segments inside (or outside) the pit-lane zone.
+func _pit_mask(inside: bool) -> PackedByteArray:
+	if open_road:
+		var all := PackedByteArray()
+		all.resize(_d.count)
+		all.fill(0 if inside else 1)
+		return all
+	var n := _d.count
+	var m := PackedByteArray()
+	m.resize(n)
+	for i in n:
+		var a := PitLane.in_zone(_rel(i)) or PitLane.in_zone(_rel(i + 1))
+		m[i] = 1 if a == inside else 0
+	return m
+
+
+## Segments between the two ramps, where the pit wall stands.
+func _wall_mask() -> PackedByteArray:
+	var n := _d.count
+	var m := PackedByteArray()
+	m.resize(n)
+	for i in n:
+		m[i] = 1 if PitLane.has_wall(_rel(i)) and PitLane.has_wall(_rel(i + 1)) else 0
+	return m
+
+
+## The open road's dashed centre line: a short dash every third node.
+func _add_lane_markings() -> void:
+	var mask := PackedByteArray()
+	mask.resize(_d.count)
+	for i in _d.count:
+		mask[i] = 1 if i % 3 == 0 else 0
+	_add_mesh("CentreDashes", _ribbon(-0.12, 0.12, 0.02, mask), _flat_material(Color(0.92, 0.92, 0.86)))
+
+
+func _flat_material(c: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = c
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+## The pit lane: tarmac that widens out of the left edge of the track along the entry ramp and
+## narrows back at the exit, a concrete pit wall between the ramps, painted lines and boards.
+func _add_pit_lane() -> void:
+	# Tarmac (the shader would draw track edge lines and the chequered line, so push them away).
+	var mat := _road_material(0)
+	mat.set_shader_parameter("road_half", 99.0)
+	mat.set_shader_parameter("start_s", -1000.0)
+	mat.set_shader_parameter("asphalt_color", Color(0.1, 0.105, 0.115))
+	var zone := _pit_mask(true)
+	_add_mesh("PitTarmac", _ribbon_fn(func(r: float) -> float: return -PitLane.tarmac_left(r),
+			func(_r: float) -> float: return -CircuitWorld.ROAD_HALF + 0.02, 0.004, zone), mat)
+	# Painted lines
+	var walls := _wall_mask()
+	var white := _flat_material(Color(0.92, 0.92, 0.88))
+	var yellow := _flat_material(Color(0.95, 0.74, 0.08))
+	_add_mesh("PitLaneDivider", _ribbon(-PitLane.FAST_LANE_LAT - 0.1, -PitLane.FAST_LANE_LAT + 0.1, 0.02, walls), white)
+	_add_mesh("PitWallLine", _ribbon(-PitLane.WALL_OUT - 0.4, -PitLane.WALL_OUT - 0.22, 0.02, walls), white)
+	_add_mesh("PitGarageLine", _ribbon(-PitLane.GARAGE_LAT + 0.45, -PitLane.GARAGE_LAT + 0.25, 0.02, walls), yellow)
+	# Entry and exit: a white line along the track edge, so the lane reads as a separate road.
+	var ramp := PackedByteArray()
+	ramp.resize(_d.count)
+	for i in _d.count:
+		ramp[i] = 1 if zone[i] == 1 and walls[i] == 0 else 0
+	_add_mesh("PitRampLine", _ribbon(-CircuitWorld.ROAD_HALF - 0.55, -CircuitWorld.ROAD_HALF - 0.4, 0.02, ramp), white)
+	_add_pit_wall(walls)
+	_add_pit_markings()
+
+
+## A ribbon whose edges are given as functions of the distance from the start line.
+func _ribbon_fn(lat_a: Callable, lat_b: Callable, y: float, mask: PackedByteArray) -> ArrayMesh:
+	var n := _d.count
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for i in n + 1:
+		var k := i % n
+		var yw := _d.yaw[k]
+		var r := Vector2(cos(yw), -sin(yw))
+		var c := Vector2(_d.px[k], _d.pz[k])
+		var rel := _rel(i)
+		var la: float = lat_a.call(rel)
+		var lb: float = lat_b.call(rel)
+		var a := c + r * la
+		var b := c + r * lb
+		var s := float(i) * _d.ds
+		verts.append(Vector3(a.x, y, a.y))
+		verts.append(Vector3(b.x, y, b.y))
+		normals.append(Vector3.UP)
+		normals.append(Vector3.UP)
+		uvs.append(Vector2(la, s))
+		uvs.append(Vector2(lb, s))
+	for i in n:
+		if mask[i] == 0:
+			continue
+		var a0 := 2 * i
+		idx.append_array([a0, a0 + 2, a0 + 1, a0 + 1, a0 + 2, a0 + 3])
+	return _to_mesh(verts, normals, uvs, PackedColorArray(), idx)
+
+
+## The pit wall: a low concrete barrier with the track on one side and the lane on the other.
+func _add_pit_wall(mask: PackedByteArray) -> void:
+	var n := _d.count
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var idx := PackedInt32Array()
+	var h := 1.0
+	var a := Color(0.78, 0.79, 0.8)
+	var b := Color(0.62, 0.63, 0.66)
+	for i in n:
+		if mask[i] == 0:
+			continue
+		var col := a if floori(float(i) / 3.0) % 2 == 0 else b
+		var base := verts.size()
+		for e in 2:
+			var k := (i + e) % n
+			var yw := _d.yaw[k]
+			var r := Vector2(cos(yw), -sin(yw))
+			var c := Vector2(_d.px[k], _d.pz[k])
+			var fi := c - r * PitLane.WALL_IN
+			var fo := c - r * PitLane.WALL_OUT
+			var rv := Vector3(r.x, 0.0, r.y)
+			# track face (bottom, top), cap (inner, outer), pit face (top, bottom)
+			var pts: Array[Vector3] = [Vector3(fi.x, 0.0, fi.y), Vector3(fi.x, h, fi.y), Vector3(fi.x, h, fi.y),
+				Vector3(fo.x, h, fo.y), Vector3(fo.x, h, fo.y), Vector3(fo.x, 0.0, fo.y)]
+			var nrm: Array[Vector3] = [rv, rv, Vector3.UP, Vector3.UP, -rv, -rv]
+			for v in 6:
+				verts.append(pts[v])
+				normals.append(nrm[v])
+				colors.append(col)
+		for q in 3:
+			var q0 := base + 2 * q
+			idx.append_array([q0, q0 + 6, q0 + 1, q0 + 1, q0 + 6, q0 + 7])
+		# End faces, so the wall does not look hollow where the entry and exit roads open up.
+		for e in 2:
+			if (e == 0 and mask[(i - 1 + n) % n] == 0) or (e == 1 and mask[(i + 1) % n] == 0):
+				var k2 := (i + e) % n
+				var yw2 := _d.yaw[k2]
+				var r2 := Vector2(cos(yw2), -sin(yw2))
+				var c2 := Vector2(_d.px[k2], _d.pz[k2])
+				var a2 := c2 - r2 * PitLane.WALL_IN
+				var b2 := c2 - r2 * PitLane.WALL_OUT
+				var nrm2 := Vector3(-r2.y, 0.0, r2.x) * (-1.0 if e == 0 else 1.0)
+				var cb := verts.size()
+				verts.append_array([Vector3(a2.x, 0.0, a2.y), Vector3(a2.x, h, a2.y), Vector3(b2.x, h, b2.y), Vector3(b2.x, 0.0, b2.y)])
+				for v in 4:
+					normals.append(nrm2)
+					colors.append(col)
+				idx.append_array([cb, cb + 1, cb + 2, cb, cb + 2, cb + 3])
+	var wm := StandardMaterial3D.new()
+	wm.vertex_color_use_as_albedo = true
+	wm.roughness = 0.8
+	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_add_mesh("PitWall", _to_mesh(verts, normals, PackedVector2Array(), colors, idx), wm, true)
+
+
+## "80" painted in the fast lane and the boards at the entry and exit.
+func _add_pit_markings() -> void:
+	var lane_mid := -(PitLane.WALL_OUT + PitLane.FAST_LANE_LAT) * 0.5
+	for r in [PitLane.ENTRY_END + 8.0, -60.0, 70.0, 150.0, PitLane.EXIT_START - 12.0]:
+		var root := _marker_root(r, lane_mid)
+		var t := Label3D.new()
+		t.text = "80"
+		t.font = UiStyle.title()
+		t.font_size = 200
+		t.pixel_size = 0.014
+		t.modulate = Color(0.95, 0.95, 0.92)
+		t.outline_size = 0
+		t.shaded = false
+		t.double_sided = false
+		t.rotation_degrees = Vector3(-90, 0, 0)
+		t.position = Vector3(0, 0.03, 0)
+		root.add_child(t)
+	# Boards standing on the pit wall (never on the open ramps, where cars drive).
+	var wall_top := 1.0
+	_add_board(PitLane.ENTRY_START + 4.0, -(CircuitWorld.ROAD_HALF + 0.7) - 7.0, "PIT ENTRY", "", Color(0.1, 0.34, 0.95), 0.0)
+	_add_board(PitLane.ENTRY_END + 6.0, -PitLane.WALL_MID, "PIT LANE", "MAX 80 km/h", Color(0.85, 0.12, 0.1), wall_top)
+	_add_board(PitLane.EXIT_START - 6.0, -PitLane.WALL_MID, "PIT EXIT", "", Color(0.1, 0.34, 0.95), wall_top)
+	_add_board(PitLane.EXIT_START - 90.0, -PitLane.WALL_MID, "PIT LANE", "MAX 80 km/h", Color(0.85, 0.12, 0.1), wall_top)
+
+
+func _marker_root(r: float, lat: float) -> Node3D:
+	var smp := _d.sample(fposmod(_start_s + r, _d.length))
+	var p: Vector2 = smp.pos
+	var yw: float = smp.yaw
+	var rt := Vector2(cos(yw), -sin(yw))
+	var q := p + rt * lat
+	var root := Node3D.new()
+	root.position = Vector3(q.x, 0.0, q.y)
+	root.rotation.y = yw
+	add_child(root)
+	return root
+
+
+## A board on a post, facing oncoming traffic, with one or two lines of text. `y0` is the height
+## of the ground under the post (the pit wall is 1 m).
+func _add_board(r: float, lat: float, top: String, bottom: String, colour: Color, y0: float) -> void:
+	var root := _marker_root(r, lat)
+	root.position.y = y0
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color(0.25, 0.26, 0.3)
+	steel.metallic = 0.5
+	var chars := maxi(top.length(), bottom.length())
+	var w := maxf(3.0, chars * 0.5 + 0.8)
+	var post := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(0.18, 3.0, 0.18)
+	post.mesh = pm
+	post.material_override = steel
+	post.position = Vector3(-w * 0.5 + 0.35, 1.5, 0)     # at the end of the board, out of the text
+	root.add_child(post)
+	var board := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(w, 1.9 if bottom != "" else 1.1, 0.12)
+	board.mesh = bm
+	var m := StandardMaterial3D.new()
+	m.albedo_color = colour
+	m.emission_enabled = true
+	m.emission = colour
+	m.emission_energy_multiplier = 0.5
+	board.material_override = m
+	board.position = Vector3(0, 3.4, 0)
+	root.add_child(board)
+	var lines: Array[String] = [top]
+	if bottom != "":
+		lines.append(bottom)
+	for li in lines.size():
+		var t := Label3D.new()
+		t.text = lines[li]
+		t.font = UiStyle.title()
+		t.font_size = 80
+		t.pixel_size = 0.0095 if li == 0 else 0.0065
+		t.shaded = false
+		t.outline_size = 0
+		t.position = Vector3(0, 3.4 + (0.4 if bottom != "" else 0.0) - li * 0.72, 0.075)
+		root.add_child(t)

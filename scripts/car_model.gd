@@ -19,14 +19,16 @@ var _wheel_x: Array[float] = []
 var _wheel_z: Array[float] = []
 var _wheel_y0: Array[float] = []
 var _shadow: Decal
-var _smoke: Array[CPUParticles3D] = []
+var fx: TyreFx
+var _flame: CPUParticles3D
 var tail_mat: StandardMaterial3D
-var _head_mat: StandardMaterial3D
-## Filled in by F1CarBuilder (open-wheel cars only).
+var _head_mat: StandardMaterial3D   # (also set by ImportedCarBuilder)
+## Filled in by OpenWheelBuilder (open-wheel cars only).
 var steering_wheel: Node3D
 var tyre_ring_mat: StandardMaterial3D
 var wheel_sag: float = 0.0
 var driver: Node3D
+var helmet_mat: StandardMaterial3D
 ## The helmet pivots toward the corner; the helmet camera follows it.
 var head: Node3D
 var head_yaw: float = 0.0
@@ -45,6 +47,20 @@ var flap_closed_deg: float = -28.0
 var flap_open_deg: float = -4.0
 var front_flaps: Array = []
 var exhaust_marker: Marker3D
+## The race number decals (nose and sidepods); see set_number.
+var number_labels: Array[Label3D] = []
+
+
+## Put the driver's race number on the car.
+func set_number(n: int) -> void:
+	for lab in number_labels:
+		lab.text = "%d" % n
+
+
+## Paint the driver's helmet (the colour chosen on the setup screen).
+func set_helmet_color(c: Color) -> void:
+	if helmet_mat != null:
+		helmet_mat.albedo_color = c
 
 
 func _init(p_spec: CarSpec) -> void:
@@ -54,7 +70,9 @@ func _init(p_spec: CarSpec) -> void:
 	body_group.name = "BodyGroup"
 	add_child(body_group)
 	if spec.open_wheel:
-		F1CarBuilder.build(self)
+		OpenWheelBuilder.build(self)
+	elif spec.model_path != "":
+		ImportedCarBuilder.build(self)
 	else:
 		_build_body()
 		_build_wheels()
@@ -213,7 +231,7 @@ func update_visuals(physics: VehiclePhysics, dt: float) -> void:
 			# A knocked corner leaves its wheel pointing the wrong way.
 			toe = (physics.damage_right if _wheel_x[i] > 0.0 else physics.damage_left) * 0.3 * signf(_wheel_x[i])
 		if _wheel_is_front[i]:
-			# Real F1 steering lock is far smaller than a road car's, so scale it for the eye.
+			# Real open-wheel steering lock is far smaller than a road car's, so scale it for the eye.
 			piv.rotation.y = physics.steer_angle * (0.5 if spec.open_wheel else 1.0) + toe
 		else:
 			piv.rotation.y = toe * 0.5
@@ -255,12 +273,9 @@ func update_visuals(physics: VehiclePhysics, dt: float) -> void:
 		tyre_ring_mat.albedo_color = c
 		tyre_ring_mat.emission = c
 
-	# Tyre smoke: front wheels when locked up, rear wheels when spinning or sliding.
-	if _smoke.size() == 4:
-		var moving := absf(physics.speed) > 4.0
-		for i in 4:
-			var front := i < 2
-			_smoke[i].emitting = moving and ((physics.lock_front > 0.15) if front else (physics.tire_slip > 0.75))
+	# Tyre smoke, dust and rubber marks.
+	if fx != null:
+		fx.update(physics, global_transform, dt)
 
 
 ## Stretch a unit-height cylinder between two points (arms).
@@ -303,43 +318,55 @@ func _add_contact_shadow() -> void:
 
 
 func _add_tyre_smoke() -> void:
-	if _wheel_x.size() != 4:
+	if _wheel_x.is_empty():
 		return
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(0.85, 0.85, 0.88, 0.5)
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.7, 0.7)
-	quad.material = mat
-	for i in 4:
-		var ps := CPUParticles3D.new()
-		ps.name = "Smoke%d" % i
-		ps.mesh = quad
-		ps.amount = 36
-		ps.lifetime = 1.3
-		ps.local_coords = false
-		ps.emitting = false
-		ps.direction = Vector3(0, 1, 0)
-		ps.spread = 25.0
-		ps.initial_velocity_min = 0.4
-		ps.initial_velocity_max = 1.3
-		ps.gravity = Vector3(0, 0.5, 0)
-		ps.scale_amount_min = 0.5
-		ps.scale_amount_max = 1.3
+	var widths: Array[float] = []
+	for i in _wheel_x.size():
+		widths.append(spec.tyre_width_front if _wheel_is_front[i] else spec.tyre_width_rear)
+	fx = TyreFx.new()
+	add_child(fx)
+	fx.build(_wheel_x, _wheel_z, widths, _wheel_is_front)
+
+
+## A short flame from the exhaust (overrun pop, gearshift bang, engine catching).
+func flame_burst(intensity: float) -> void:
+	if exhaust_marker == null:
+		return
+	if _flame == null:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.vertex_color_use_as_albedo = true
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		mat.albedo_texture = TyreFx.puff_texture()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.3, 0.3)
+		quad.material = mat
+		_flame = CPUParticles3D.new()
+		_flame.name = "Flame"
+		_flame.mesh = quad
+		_flame.one_shot = true
+		_flame.explosiveness = 0.85
+		_flame.local_coords = false
+		_flame.lifetime = 0.2
+		_flame.direction = Vector3(0, 0.12, 1.0)
+		_flame.spread = 10.0
+		_flame.initial_velocity_min = 5.0
+		_flame.initial_velocity_max = 11.0
 		var curve := Curve.new()
-		curve.add_point(Vector2(0, 0.4))
-		curve.add_point(Vector2(1, 1.6))
-		ps.scale_amount_curve = curve
+		curve.add_point(Vector2(0.0, 0.9))
+		curve.add_point(Vector2(1.0, 0.2))
+		_flame.scale_amount_curve = curve
 		var grad := Gradient.new()
-		grad.set_color(0, Color(1, 1, 1, 0.55))
-		grad.set_color(1, Color(1, 1, 1, 0.0))
-		ps.color_ramp = grad
-		ps.position = Vector3(_wheel_x[i], 0.06, _wheel_z[i])
-		add_child(ps)
-		_smoke.append(ps)
+		grad.offsets = PackedFloat32Array([0.0, 0.4, 1.0])
+		grad.colors = PackedColorArray([Color(1.0, 0.95, 0.7, 1.0), Color(1.0, 0.5, 0.1, 0.8), Color(0.8, 0.1, 0.0, 0.0)])
+		_flame.color_ramp = grad
+		_flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		exhaust_marker.add_child(_flame)
+	_flame.amount = int(6.0 + clampf(intensity, 0.0, 1.0) * 14.0)
+	_flame.restart()
+	_flame.emitting = true
 
 
 ## Bent bodywork: the front wing droops and tilts toward the side that took the hit, and is gone

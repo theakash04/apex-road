@@ -1,10 +1,10 @@
 class_name RaceStart
 extends Node3D
-## Standing-start procedure, F1 style.
+## Standing-start procedure: five red lights, lights out.
 ##
 ##   GRID      Parked on the grid with the engine idling. Rev it with the throttle to warm it up.
 ##   WARMUP    ENTER / G: the engine auto-revs in blips for a few seconds (pre-start warm-up).
-##   LIGHTS    Five red lights come on, one per second (like an F1 start gantry).
+##   LIGHTS    Five red lights come on, one per second (like a motorsport start gantry).
 ##   HOLD      All five lit. After a random 0.2-3.0 s they go out.
 ##   GO        Lights out: green on the gantry, the launch clutch is released, you race.
 ##   RACING    Normal driving.
@@ -143,7 +143,7 @@ func is_holding() -> bool:
 
 
 ## Throttle the auto warm-up adds on top of the driver's input: three rev blips of
-## increasing height, like the pre-start revving on an F1 grid.
+## increasing height, like the pre-start revving on a race grid.
 func warmup_throttle() -> float:
 	if state != State.WARMUP:
 		return 0.0

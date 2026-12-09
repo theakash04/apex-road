@@ -28,10 +28,18 @@ var _post_node: MultiMeshInstance3D
 const CELL := 260.0                 # trees are batched per map cell so off-screen cells are culled
 
 
+## An open road: no pit complex, stands or catch fence, and a forest close to the road on both sides.
+var open_road: bool = false
+
+
 func build(data: TrackData, start_s: float) -> void:
 	_d = data
 	_start_s = start_s
 	_rng.seed = 20260518
+	if open_road:
+		_add_trees()
+		_add_hills()
+		return
 	_index_track()
 	_add_pit_complex()
 	_add_grandstands()
@@ -169,14 +177,16 @@ func _commit(st: SurfaceTool) -> ArrayMesh:
 
 # ---------------------------------------------------------------- pit complex
 
-## Paddock building behind the pit wall on the left of the main straight, with garage doors,
-## a glass race-control tower and the long roof overhang you see on TV.
+## Garages and paddock building on the far side of the pit lane (left of the main straight), with
+## garage doors, a glass race-control tower, the roof overhang you see on TV and the pit-wall stands.
 func _add_pit_complex() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var centre_s := _start_s - 70.0
-	var length := 300.0
-	var lat := -(WALL + 14.0)
+	var centre_s := _start_s + 30.0
+	var length := 420.0
+	# The doors face the lane at PitLane.GARAGE_LAT + 0.4 (the front of the garage strip is 4.82 m
+	# toward the track from the frame).
+	var lat := -(PitLane.GARAGE_LAT + 0.4 + 4.82)
 	var base := _frame(centre_s, lat)
 	var wall_col := Color(0.82, 0.83, 0.86)
 	var dark := Color(0.08, 0.09, 0.11)
@@ -204,10 +214,21 @@ func _add_pit_complex() -> void:
 	_box(st, tower, Vector3(-2.7, 24.0, 0.0), Vector3(0.3, 4.0, 15.0), Color(0.12, 0.2, 0.3))
 	_box(st, tower, Vector3(-2.7, 19.0, 0.0), Vector3(0.3, 2.0, 15.0), Color(0.12, 0.2, 0.3))
 	_box(st, tower, Vector3(-6.0, 31.0, 0.0), Vector3(18.0, 0.8, 20.0), Color(0.15, 0.16, 0.2))
+	# Pit-wall stands: one timing stand per garage, sitting on the wall.
+	for i in n_doors:
+		var z3 := -length * 0.5 + 6.0 + i * 12.0
+		var stand_s := centre_s - z3
+		var stand_r := PitLane.rel(stand_s, _start_s, _d.length)
+		if stand_r < PitLane.ENTRY_END + 4.0 or stand_r > PitLane.EXIT_START - 4.0:
+			continue
+		# On top of the wall (the car's body never reaches over it), not beside it in the lane.
+		var stand := _frame(stand_s, -PitLane.WALL_MID)
+		_box(st, stand, Vector3(0, 1.45, 0), Vector3(0.9, 0.9, 2.6), Color(0.1, 0.11, 0.14))
+		_box(st, stand, Vector3(0, 2.05, 0), Vector3(0.8, 0.3, 2.4), accents[i % accents.size()])
 	_mesh_instance("PitComplex", _commit(st), _vertex_color_material())
-	_blocked.append(Vector3(base.origin.x, base.origin.z, 190.0))
-	for ds in range(-150, 151, 25):
-		for lat_p in [-(WALL + 6.0), lat - 16.0]:
+	_blocked.append(Vector3(base.origin.x, base.origin.z, 250.0))
+	for ds in range(-200, 201, 25):
+		for lat_p in [-(PitLane.WALL_MID), lat - 12.0]:
 			var q := _frame(centre_s + ds, lat_p).origin
 			pit_points.append(Vector3(q.x, q.z, absf(lat_p)))
 
@@ -336,21 +357,26 @@ func _add_fence() -> void:
 	var h1 := 4.0
 	var step := 2           # a post every 2 nodes
 	for side: float in [-1.0, 1.0]:
+		var skip: Array[bool] = []   # fence nodes inside the pit-lane zone
 		var first := verts.size()
 		for i in range(0, n + 1, step):
 			var k := i % n
 			var yw := _d.yaw[k]
 			var r := Vector2(cos(yw), -sin(yw))
 			var c := Vector2(_d.px[k], _d.pz[k]) + r * (side * (WALL + 0.25))
+			var in_pit := side < 0.0 and PitLane.in_zone(PitLane.rel(float(i) * _d.ds, _start_s, _d.length))
+			skip.append(in_pit)
 			verts.append(Vector3(c.x, h0, c.y))
 			verts.append(Vector3(c.x, h1, c.y))
 			var s := float(i) * _d.ds
 			uvs.append(Vector2(s, h0))
 			uvs.append(Vector2(s, h1))
-			if i < n:
+			if i < n and not in_pit:
 				posts.append(Transform3D(Basis(), Vector3(c.x, 2.1, c.y)))
 		var segs := (verts.size() - first) / 2 - 1
 		for j in segs:
+			if skip[j] or skip[j + 1]:
+				continue
 			var a := first + 2 * j
 			idx.append_array([a, a + 2, a + 1, a + 1, a + 2, a + 3])
 	var arrays := []
@@ -389,16 +415,22 @@ func _add_trees() -> void:
 	var xfs: Array[Array] = [[], []]
 	var cols: Array[Array] = [[], []]
 	var s := 0.0
+	var station := 18.0 if open_road else 11.0
 	while s < _d.length:
 		for side: float in [-1.0, 1.0]:
 			for k in 4:
 				var lat := side * (WALL + 17.0 + _rng.randf() * _rng.randf() * 85.0)
+				if open_road:
+					# Close to the road at first, thinning out; a dense band at the invisible limit keeps the eye in.
+					lat = side * (CircuitWorld.ROAD_HALF + 8.0 + _rng.randf() * _rng.randf() * 52.0) if k < 3 \
+						else side * (CircuitWorld.OPEN_ROAD_WALL_LAT - 6.0 + _rng.randf() * 14.0)
 				var xf := _frame(s + _rng.randf_range(-9.0, 9.0), lat)
 				var p := xf.origin
-				if _is_blocked(p.x, p.z):
-					continue
-				if _dist_to_track(p.x, p.z) < TREE_MIN_GAP:
-					continue
+				if not open_road:
+					if _is_blocked(p.x, p.z):
+						continue
+					if _dist_to_track(p.x, p.z) < TREE_MIN_GAP:
+						continue
 				var kind := 1 if _rng.randf() < 0.3 else 0
 				var sc := _rng.randf_range(0.7, 1.35)
 				var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(sc, sc * _rng.randf_range(0.9, 1.25), sc))
@@ -406,7 +438,7 @@ func _add_trees() -> void:
 				tree_positions.append(p)
 				var tint := _rng.randf_range(0.75, 1.2)
 				cols[kind].append(Color(tint * _rng.randf_range(0.9, 1.1), tint, tint * _rng.randf_range(0.8, 1.0)))
-		s += 11.0
+		s += station
 	var meshes: Array[Mesh] = [round_tree, tall_tree]
 	# One MultiMesh per map cell and tree kind: the renderer culls whole cells that are behind the
 	# camera or beyond the draw distance (a single MultiMesh would always draw all 2500 trees).

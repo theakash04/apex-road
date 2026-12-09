@@ -1,6 +1,6 @@
 class_name CameraController
 extends RefCounted
-## Cameras: Chase, the F1 on-board set (T-Cam, T-Cam Rear, Helmet, Halo, Nose, Shoulder) and Orbit.
+## Cameras: Chase, the racing on-board set (T-Cam, T-Cam Rear, Helmet, Halo, Nose, Shoulder) and Orbit.
 ##
 ## * T-Cam: the pod on top of the roll hoop, an elevated view forward over the car. T-Cam Rear
 ##   looks back from the same pod to watch the cars behind. The pod is yellow or black so you can
@@ -23,6 +23,9 @@ const MODES: Array[String] = ["Chase", "T-Cam", "T-Cam Rear", "Helmet", "Halo", 
 
 var camera: Camera3D
 var mode_idx: int = 0
+## Cars with no driver model (the GT cars) have no halo, shoulder or rear roll-hoop view.
+var no_driver_views: bool = false
+const DRIVER_VIEWS: Array[String] = ["Halo", "Shoulder", "T-Cam Rear"]
 var orbit_angle: float = 0.72
 var orbit_speed: float = 0.3
 var orbit_height: float = 1.5
@@ -67,9 +70,9 @@ func cabin_audio() -> bool:
 	return m == "Helmet" or m == "Halo" or m == "Shoulder"
 
 
-## Draw the visor frame (helmet camera only).
+## Draw the visor frame (helmet camera only, and only for a car with a driver).
 func shows_visor() -> bool:
-	return mode_name() == "Helmet"
+	return mode_name() == "Helmet" and not no_driver_views
 
 
 ## Colour of the roll-hoop pod while a T-Cam is selected, for the HUD tag.
@@ -82,8 +85,18 @@ func tag_color(spec: CarSpec) -> Color:
 
 func cycle() -> String:
 	mode_idx = (mode_idx + 1) % MODES.size()
+	while no_driver_views and DRIVER_VIEWS.has(MODES[mode_idx]):
+		mode_idx = (mode_idx + 1) % MODES.size()
 	initialized = false
 	return mode_name()
+
+
+## Tell the camera which kind of car it follows; a view the car does not have is swapped for the chase view.
+func set_car_kind(has_driver_model: bool) -> void:
+	no_driver_views = not has_driver_model
+	if no_driver_views and DRIVER_VIEWS.has(mode_name()):
+		mode_idx = 0
+		initialized = false
 
 
 func add_shake(amount: float) -> void:
@@ -111,7 +124,12 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 			_chase_up = spec.cam_chase_height
 			_chase_side = 0.0
 			initialized = true
-		_cam_yaw = _cam_yaw + wrapf(travel_yaw - _cam_yaw, -PI, PI) * clampf(dt * 5.5, 0.0, 1.0)
+		# Turn with the car (its yaw rate) first, then ease the small remaining error. Easing alone lags
+		# behind a turning car by yaw_rate / rate (about 15 degrees in a tight corner), which looks like
+		# the car sliding sideways across the picture.
+		if mode == "Chase":
+			_cam_yaw += physics.yaw_rate * dt
+		_cam_yaw = _cam_yaw + wrapf(travel_yaw - _cam_yaw, -PI, PI) * clampf(dt * (9.0 if mode == "Chase" else 5.5), 0.0, 1.0)
 
 		var fwd := Vector3(-sin(_cam_yaw), 0, -cos(_cam_yaw))
 		var right := Vector3(cos(_cam_yaw), 0, -sin(_cam_yaw))
@@ -121,7 +139,7 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 			var want_back := spec.cam_chase_back + speed_norm * 1.4 + clampf(physics.g_long, -1.5, 3.0) * -0.18
 			var want_up := spec.cam_chase_height + speed_norm * 0.15 - clampf(-physics.g_long, 0.0, 3.0) * 0.1
 			# Shift sideways a touch on the outside of corners so you can see the apex.
-			var want_side := clampf(physics.g_lat * 0.35, -0.9, 0.9)
+			var want_side := clampf(physics.g_lat * 0.1, -0.3, 0.3)
 			_chase_back = lerpf(_chase_back, want_back, k)
 			_chase_up = lerpf(_chase_up, want_up, k)
 			_chase_side = lerpf(_chase_side, want_side, k)

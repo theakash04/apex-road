@@ -8,6 +8,8 @@ extends Node
 ##   F neutral-rev   Shift boost   E shift up   Q/Ctrl shift down
 ##   C camera   M manual/auto   T traction control   B parking brake   R reset
 ##   H toggle HUD   N mute   F2 graphics quality   F3 FPS counter
+##   P / 1 2 3 pit stop (in the pit box)
+##   L          pit-lane speed limiter
 
 signal shift_requested(delta: int)
 
@@ -34,6 +36,10 @@ const ACTIONS := {
 	"start_race": [KEY_ENTER, KEY_KP_ENTER, KEY_G],
 	"cycle_quality": [KEY_F2],
 	"toggle_fps": [KEY_F3],
+	"pit_soft": [KEY_1],
+	"pit_medium": [KEY_2],
+	"pit_hard": [KEY_3],
+	"pit_limiter": [KEY_L],
 }
 
 

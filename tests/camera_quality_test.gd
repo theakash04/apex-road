@@ -53,7 +53,7 @@ func _init() -> void:
 	_check(nose.y < 0.6 and nose.z < -2.0, "nose camera is low at the front (%.2f m up)" % nose.y)
 	var shoulder: Vector3 = seen["Shoulder"]
 	_check(absf(shoulder.x) > 0.5, "shoulder camera is beside the cockpit (%.2f m out)" % shoulder.x)
-	_check(main._physics.spec.tcam_color != CarDatabase.by_id("rb19").tcam_color, "the two cars have different T-Cam pod colours")
+	_check(main._physics.spec.tcam_color != CarDatabase.by_id("ar23").tcam_color, "the two cars have different T-Cam pod colours")
 
 	print("== helmet turns into corners")
 	cc.mode_idx = CameraController.MODES.find("Helmet")

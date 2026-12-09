@@ -2,6 +2,9 @@ extends Node3D
 ## Entry point: wires the circuit, one car, the physics, the chase camera,
 ## input, lap timing and a minimal HUD together.
 
+## Set before reloading the scene for another circuit: the new scene opens that menu screen again (0 = the title).
+static var _reopen_screen := 0
+var _circuit_arg := ""      # --circuit=<id>: dev override of the saved circuit
 var _world: CircuitWorld
 var _lap: LapTimer
 var _audio: EngineAudio
@@ -19,6 +22,13 @@ var _perf: PerfOverlay
 var _quality_level := 1
 var _quality_applied := -99
 var _race: RaceStart
+var _rules: RaceRules
+var _skid: SkidMarks
+var _pit_box: PitBox
+var _pit_limiter: bool = false        # holds the car at the pit-lane speed limit (L; on by itself in the lane)
+var _was_in_lane: bool = false
+var _result_timer := -1.0
+var _last_inp: Dictionary = {}
 var _car_idx: int = 0
 var _car_id := ""
 var _skip_start := true
@@ -37,12 +47,13 @@ var _perf_secs := 0.0      # --perflog=<seconds>: drive with the bot, print fram
 var _perf_times: Array[float] = []
 var _quality_arg := -2    # --quality=0..3 overrides the saved choice
 var _force_pause := false  # --pause: open the pause menu (with --menu / --shot)
+var _screen_arg := ""      # --screen=setup|options|controls|results: open that menu screen (dev screenshots)
 var _user_muted := false
 var _dmg_shown: float = 0.0
 var _spark_mesh: Mesh
 var _spark_mat: StandardMaterial3D
 
-enum Mode { MENU, PLAYING, PAUSED }
+enum Mode { MENU, PLAYING, PAUSED, RESULTS }
 var _elapsed: float = 0.0
 var _last_s: float = 0.0
 
@@ -56,6 +67,8 @@ var _shot_at_frame := 240
 var _orbit_angle := -1.0
 var _orbit_h := 1.5
 var _orbit_r := -1.0
+var _dev_free := false    # --free: free practice with damage and penalties off (dev shots)
+var _start_lat := 0.0     # --lat=<metres right of the centre line> for --at (negative = left, the pit lane)
 var _start_at := -1.0   # --at=<metres along the lap>: start there instead of on the grid
 
 
@@ -97,6 +110,9 @@ func _ready() -> void:
 			_force_menu = true
 		elif arg == "--pause":
 			_force_pause = true
+		elif arg.begins_with("--screen="):
+			_screen_arg = arg.substr(9)
+			_force_menu = true
 		elif arg == "--nomenu":
 			_use_menu = false
 		elif arg == "--grid":
@@ -105,6 +121,12 @@ func _ready() -> void:
 			_still = true
 		elif arg.begins_with("--at="):
 			_start_at = float(arg.substr(5))
+		elif arg == "--free":
+			_dev_free = true
+		elif arg.begins_with("--circuit="):
+			_circuit_arg = arg.substr(10)
+		elif arg.begins_with("--lat="):
+			_start_lat = float(arg.substr(6))
 		elif arg.begins_with("--car="):
 			_car_id = arg.substr(6)
 		elif arg.begins_with("--cam="):
@@ -114,6 +136,14 @@ func _ready() -> void:
 	if not _force_menu and (_shot_path != "" or _start_at >= 0.0 or _auto_seq or not _skip_start):
 		_use_menu = false
 	_settings = GameSettings.load_saved()
+	if _circuit_arg != "":
+		_settings.switch_circuit(_circuit_arg)
+	if _car_id != "":
+		_settings.set_car(_car_id)
+	if _dev_free:
+		_settings.session = 1
+		_settings.free_damage = false
+		_settings.free_penalties = false
 	if _use_menu:
 		_time_idx = _settings.time_idx
 		if _car_id == "":
@@ -121,9 +151,12 @@ func _ready() -> void:
 
 	_setup_environment()
 
-	_world = CircuitWorld.new()
+	_world = CircuitWorld.new(_settings.circuit_id)
 	_world.name = "World"
 	add_child(_world)
+
+	_skid = SkidMarks.new()
+	add_child(_skid)
 
 	_street_lights = StreetLights.new()
 	_street_lights.name = "StreetLights"
@@ -166,13 +199,29 @@ func _ready() -> void:
 	_race.build(line.pos as Vector3, line.yaw as float, _world.ROAD_HALF)
 	_race.lights_out.connect(func() -> void:
 		_physics.launch_hold = false
+		_rules.begin_race(_physics.tyres.compound if _physics.tyres != null else -1)
 		_audio.synth.trigger_pop(0.7))
 	_race.state_changed.connect(_on_race_state)
 	_hud.race = _race
 
 	_lap = LapTimer.new()
-	_lap.lap_completed.connect(func(time: float, is_best: bool) -> void:
-		_hud.toast("LAP  %s%s" % [LapTimer.fmt(time), "   BEST" if is_best else ""]))
+	_rules = RaceRules.new()
+	_rules.configure(_settings.session as RaceRules.Session, _settings.race_laps())
+	_rules.set_track(_world.start_s, _world.data.length)
+	_rules.message.connect(func(text: String, sev: int) -> void: _hud.message(text, sev))
+	_rules.finished.connect(_on_session_finished)
+	_rules.pit_stop_started.connect(func(_s: float) -> void: _physics.launch_hold = true)
+	_rules.pit_stop_finished.connect(_on_pit_finished)
+	_rules.lap_deleted.connect(func() -> void: _hud.toast("LAP TIME DELETED"))
+	_hud.rules = _rules
+	_hud.update_lap(_lap)
+	_pit_box = PitBox.new()
+	_pit_box.name = "PitBox"
+	add_child(_pit_box)
+	_rules.pit_enabled = not _world.open_road
+	if not _world.open_road:
+		_pit_box.build(_world, _rules.box_s(), RaceRules.PIT_BOX_LENGTH, RaceRules.PIT_BOX_FROM, RaceRules.PIT_BOX_TO)
+	_lap.lap_completed.connect(_on_lap_completed)
 
 	var cars := CarDatabase.selectable()
 	if _car_id != "":
@@ -195,10 +244,33 @@ func _ready() -> void:
 		_menus.resume_requested.connect(_toggle_pause)
 		_menus.pause_toggled.connect(_toggle_pause)
 		_menus.restart_requested.connect(_restart_race)
-		_menus.setup_requested.connect(_enter_menu)
+		_menus.setup_requested.connect(_enter_setup)
 		_menus.mute_requested.connect(_toggle_mute)
 		_menus.quit_requested.connect(_quit_game)
+		_menus.retire_requested.connect(_on_retire_requested)
+		_menus.menu_requested.connect(_enter_menu)
+		_menus.screen_changed.connect(_on_screen_changed)
+		_menus.circuit_changed.connect(_on_circuit_changed)
+		_menus.set_track(_world.data, _world.start_s)
 		_enter_menu()
+		if _reopen_screen == GameMenus.Screen.SETUP:
+			_menus.show_setup()
+		_reopen_screen = 0
+		match _screen_arg:
+			"setup":
+				_menus.show_setup()
+			"options":
+				_menus.show_options()
+			"controls":
+				_menus.show_controls()
+			"circuits":
+				_menus.open_circuits(GameMenus.Screen.TITLE)
+			"cars":
+				_menus.open_cars()
+			"tune":
+				_menus.open_tune()
+			"results", "dnf":
+				_debug_results(_screen_arg == "dnf")
 		if _force_pause:
 			_on_start_pressed()
 			_toggle_pause()
@@ -210,6 +282,11 @@ func _ready() -> void:
 
 
 ## Build (or rebuild) everything that belongs to one car: physics, body, engine sound, HUD info.
+## The car as the driver set it up in the garage (wings, brake bias, gearing).
+func _tuned(spec: CarSpec) -> CarSpec:
+	return _settings.setup_for(spec).apply(spec)
+
+
 func _spawn_car(spec: CarSpec) -> void:
 	var manual := false
 	var tc := 1
@@ -223,13 +300,17 @@ func _spawn_car(spec: CarSpec) -> void:
 		remove_child(_car)
 		_car.queue_free()
 
-	_physics = VehiclePhysics.new(spec)
+	_physics = VehiclePhysics.new(_tuned(spec))
 	_physics.manual_trans = manual
 	_physics.tc_mode = tc
 	if _physics.tyres != null:
 		_physics.tyres.ambient = TimeOfDay.track_temp(_time_idx)
 	_car = CarModel.new(spec)
 	add_child(_car)
+	if _cam_ctrl != null:
+		_cam_ctrl.set_car_kind(_car.driver != null)
+	if _car.fx != null:
+		_car.fx.skid = _skid
 	_physics.collision.connect(func(power: float, _metallic: bool) -> void: _cam_ctrl.add_shake(power * 0.18))
 	_physics.impact.connect(_on_impact)
 
@@ -237,13 +318,18 @@ func _spawn_car(spec: CarSpec) -> void:
 	_audio.name = "Audio"
 	add_child(_audio)
 	_audio.synth.cabin_mode = _cam_ctrl.cabin_audio()
-	_audio.synth.flame.connect(func(_i: float) -> void: pass)  # stage 4 particles hook in here
+	_audio.synth.flame.connect(_car.flame_burst)
+	_physics.flame.connect(_car.flame_burst)
 	_physics.shift_bang.connect(_audio.synth.trigger_shift_bang)
 	_physics.exhaust_pop.connect(_audio.synth.trigger_pop)
 	_physics.collision.connect(_audio.synth.trigger_collision)
 
 	_hud.set_car(spec)
 	_hud.driver_name = _settings.driver_name if _use_menu else "DRIVER"
+	_hud.driver_number = _settings.driver_number
+	_hud.helmet_color = _settings.helmet_color()
+	_car.set_helmet_color(_settings.helmet_color())
+	_car.set_number(_settings.driver_number)
 	_sync_driver_visibility()
 	_apply_mute()
 	if _mode == Mode.PLAYING and _shot_path == "" and not _user_muted:
@@ -253,11 +339,15 @@ func _spawn_car(spec: CarSpec) -> void:
 
 ## Switch to the next car and put it on the grid.
 func _next_car() -> void:
-	var cars := CarDatabase.selectable()
-	_car_idx = (_car_idx + 1) % cars.size()
-	_spawn_car(cars[_car_idx])
+	var cars := CarDatabase.selectable_in(_settings.series)
+	var at := 0
+	for i in cars.size():
+		if cars[i].id == _physics.spec.id:
+			at = (i + 1) % cars.size()
+	_settings.set_car(cars[at].id)
+	_spawn_car(cars[at])
 	_place_car()
-	_hud.toast("CAR // %s" % cars[_car_idx].car_name)
+	_hud.toast("CAR // %s" % cars[at].car_name)
 
 
 func _setup_environment() -> void:
@@ -318,13 +408,26 @@ func _sync_driver_visibility() -> void:
 
 func _place_car() -> void:
 	var slot := _world.grid_slot() if _start_at < 0.0 else _world.slot_at(_start_at)
-	_physics.reset(slot.pos, slot.yaw)
+	if _skid != null:
+		_skid.clear()
+	var at_pos: Vector3 = slot.pos
+	if _start_at >= 0.0:
+		var yw: float = slot.yaw
+		at_pos += Vector3(cos(yw), 0.0, -sin(yw)) * _start_lat
+	_physics.reset(at_pos, slot.yaw)
 	_input.reset_filter()
 	var racing_now := _shot_path != "" and _skip_start or _start_at >= 0.0 or _bot != null
 	_race.reset(racing_now)
 	_physics.launch_hold = not racing_now
 	_physics.current_node_idx = 0
-	_lap.reset()
+	_lap.reset_records()
+	_rules.configure(_settings.session as RaceRules.Session, _settings.race_laps())
+	_apply_free_options()
+	_rules.reset()
+	if racing_now:
+		_rules.begin_race(_physics.tyres.compound if _physics.tyres != null else -1)
+	_result_timer = -1.0
+	_hud.clear_messages()
 	_dmg_shown = 0.0
 	_cam_ctrl.initialized = false
 
@@ -381,15 +484,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			_next_car()
 	elif event.is_action_pressed("change_tyres"):
-		if _physics.tyres == null:
-			_hud.toast("THIS CAR HAS FIXED TYRES")
-		elif absf(_physics.speed) > 3.0:
-			_hud.toast("STOP TO CHANGE TYRES")
-		else:
-			_physics.tyres.fit((_physics.tyres.compound + 1) % TyreModel.NAMES.size())
-			_physics.repair()
-			_hud.toast("PIT STOP  //  NEW %s TYRES, CAR REPAIRED" % _physics.tyres.compound_name())
-			_dmg_shown = 0.0
+		_try_pit(-1)
+	elif event.is_action_pressed("pit_limiter"):
+		_pit_limiter = not _pit_limiter
+		_hud.toast("PIT LIMITER // %s (%d km/h)" % ["ON" if _pit_limiter else "OFF", int(PitLane.SPEED_LIMIT_KMH)])
+	elif event.is_action_pressed("pit_soft"):
+		_try_pit(0)
+	elif event.is_action_pressed("pit_medium"):
+		_try_pit(1)
+	elif event.is_action_pressed("pit_hard"):
+		_try_pit(2)
 	elif event.is_action_pressed("start_race"):
 		_race.begin_sequence()
 	elif event.is_action_pressed("cycle_time"):
@@ -418,14 +522,52 @@ func _physics_process(delta: float) -> void:
 		_physics.launch_hold = true
 		inp.brake = 0.0
 		inp.steer = 0.0
+	if _rules.in_pit_stop():
+		# The crew works on a stationary car: hold it, no steering, no revving.
+		_physics.launch_hold = true
+		inp.brake = 0.0
+		inp.steer = 0.0
+		inp.throttle = 0.0
+	_update_pit_limiter(inp)
+	if _rules.phase == RaceRules.Phase.RETIRED or _mode == Mode.RESULTS:
+		# Out of the race: no more driving. The car slows to a stop and then stays put with the parking
+		# brake on (brake input at a standstill would otherwise engage reverse and drive it backwards).
+		inp.throttle = 0.0
+		inp.steer = 0.0
+		inp.brake = 0.45 if _physics.speed > 1.5 else 0.0
+		inp.handbrake = 0.0
+		if _physics.speed < 1.5:
+			_physics.parking_brake = true
 	_hud.boost_on = inp.boost and not _race.is_holding()
+	_hud.set_inputs(inp)
 	var proj := _physics.step(delta, inp, _world)
 	_last_s = proj.s
 	_lap.update(delta, proj.s, _world.start_s, _world.data.length)
+	_rules.update(delta, _physics, proj, _lap)
+	_pit_box.set_active(_rules.in_pit_box and absf(_physics.speed) < 1.0)
 	var dmg := _physics.damage_total()
 	if dmg > _dmg_shown + 0.1:
 		_dmg_shown = dmg
 		_hud.toast("DAMAGE  %d%%" % int(round(dmg * 100.0)))
+	if _result_timer > 0.0:
+		_result_timer -= delta
+		if _result_timer <= 0.0:
+			_show_results()
+
+
+## The pit limiter comes on by itself at the pit entry and goes off at the exit; L toggles it.
+func _update_pit_limiter(inp: Dictionary) -> void:
+	if _rules.in_pit_lane and not _was_in_lane and not _pit_limiter:
+		_pit_limiter = true
+		_hud.toast("PIT LIMITER // ON (%d km/h)  L TO SWITCH" % int(PitLane.SPEED_LIMIT_KMH))
+	elif _was_in_lane and not _rules.in_pit_lane and _pit_limiter and _rules.pit_entry_ahead < 0.0:
+		_pit_limiter = false
+		_hud.toast("PIT LIMITER // OFF")
+	_was_in_lane = _rules.in_pit_lane
+	_hud.pit_limiter = _pit_limiter
+	if _pit_limiter:
+		var limit := (PitLane.SPEED_LIMIT_KMH - 1.5) / 3.6
+		inp.throttle = minf(inp.throttle, clampf((limit - _physics.speed) * 0.5, 0.0, 1.0))
 
 
 func _process(delta: float) -> void:
@@ -475,14 +617,41 @@ func _enter_menu() -> void:
 	_hud.visible = false
 	_apply_settings_to_car()
 	_cam_ctrl.mode_idx = CameraController.MODES.find("Orbit")
-	_cam_ctrl.orbit_height = 1.35
-	_cam_ctrl.orbit_radius = 6.4
-	_cam_ctrl.orbit_speed = 0.28
-	_cam_ctrl.view_shift = -1.6
 	_cam_ctrl.initialized = false
 	_place_car()
-	_menus.show_setup()
+	_menus.show_title()
 	_apply_mute()
+
+
+## Another circuit was chosen on the title or setup screen: rebuild everything for it and come back to that screen.
+func _on_circuit_changed() -> void:
+	_reopen_screen = _menus.screen
+	get_tree().reload_current_scene()
+
+
+## Straight to the garage (CHANGE SETUP from the pause menu or the results).
+func _enter_setup() -> void:
+	_enter_menu()
+	_menus.show_setup()
+
+
+## The camera frames the car differently behind each menu screen.
+func _on_screen_changed(screen: int) -> void:
+	if _mode != Mode.MENU:
+		return
+	match screen:
+		GameMenus.Screen.TITLE, GameMenus.Screen.OPTIONS, GameMenus.Screen.CONTROLS:
+			# Hero shot: the car low and to the right of the menu column.
+			_cam_ctrl.orbit_height = 0.9
+			_cam_ctrl.orbit_radius = 7.4
+			_cam_ctrl.orbit_speed = 0.18
+			_cam_ctrl.view_shift = -0.35
+		GameMenus.Screen.SETUP:
+			# The car in the middle, between the two panels.
+			_cam_ctrl.orbit_height = 1.5
+			_cam_ctrl.orbit_radius = 9.0
+			_cam_ctrl.orbit_speed = 0.3
+			_cam_ctrl.view_shift = 0.0
 
 
 ## START RACE: apply the choices, drop onto the grid and run the whole start procedure.
@@ -506,7 +675,10 @@ func _on_start_pressed() -> void:
 		_audio.start_engine(func() -> void:
 			_physics.rpm = minf(spec.redline * 0.44, 2850.0))
 	_race.begin_sequence()
-	_hud.toast("DRIVER // %s" % _settings.driver_name)
+	if _settings.session == 0:
+		_hud.banner("%d LAP RACE" % _settings.race_laps(), UiStyle.INK, 3.5)
+	else:
+		_hud.banner("FREE PRACTICE", UiStyle.CYAN, 3.0)
 
 
 ## Live preview while choosing: swap the car, tyres and sky behind the panel.
@@ -522,6 +694,7 @@ func _apply_settings_to_car() -> void:
 				_car_idx = i
 				_spawn_car(cars[i])
 				_place_car()
+	_physics.spec = _tuned(CarDatabase.by_id(_settings.car_id))
 	if _time_idx != _settings.time_idx:
 		_apply_time(_settings.time_idx)
 	_physics.manual_trans = _settings.manual
@@ -529,7 +702,22 @@ func _apply_settings_to_car() -> void:
 	if _physics.tyres != null and _physics.tyres.compound != _settings.compound:
 		_physics.tyres.fit(_settings.compound)
 	_hud.driver_name = _settings.driver_name
+	_hud.driver_number = _settings.driver_number
+	_hud.helmet_color = _settings.helmet_color()
+	_car.set_helmet_color(_settings.helmet_color())
+	_rules.configure(_settings.session as RaceRules.Session, _settings.race_laps())
+	_apply_free_options()
+	if _perf != null:
+		_perf.visible = _settings.show_fps
 	_apply_quality()
+
+
+## Damage, penalties and tyre wear can be switched off in free practice (the setup screen).
+func _apply_free_options() -> void:
+	_physics.damage_enabled = _settings.damage_on()
+	_rules.penalties_enabled = _settings.penalties_on()
+	if _physics.tyres != null:
+		_physics.tyres.wear_enabled = _settings.tyre_wear_on()
 
 
 func _toggle_pause() -> void:
@@ -548,10 +736,17 @@ func _toggle_pause() -> void:
 func _restart_race() -> void:
 	if _mode == Mode.PAUSED:
 		_toggle_pause()
+	elif _mode == Mode.RESULTS:
+		_mode = Mode.PLAYING
+		_menus.hide_all()
+		_hud.visible = true
+		_apply_mute()
 	_place_car()
 	if _shot_path == "" and _start_at < 0.0:
 		_race.begin_sequence()
-	_hud.toast("RESTART  //  NEW START")
+	_hud.toast("NEW START")
+	if _settings.session == 0:
+		_hud.banner("%d LAP RACE" % _settings.race_laps(), UiStyle.INK, 3.5)
 
 
 func _toggle_mute() -> void:
@@ -591,6 +786,96 @@ func _print_perf() -> void:
 func _quit_game() -> void:
 	get_tree().paused = false
 	get_tree().quit()
+
+
+# ---------------------------------------------------------------- rules, pit stops, results
+
+func _on_lap_completed(time: float, is_best: bool) -> void:
+	var valid := _lap.last_valid
+	_rules.on_lap(time, valid, _physics)
+	if not valid:
+		_hud.message("LAP %d  %s  DELETED" % [_lap.lap - 1, LapTimer.fmt(time)], RaceRules.Severity.WARNING)
+	elif is_best:
+		_hud.message("LAP %d  %s  FASTEST LAP" % [_lap.lap - 1, LapTimer.fmt(time)], RaceRules.Severity.GOOD)
+	else:
+		_hud.message("LAP %d  %s" % [_lap.lap - 1, LapTimer.fmt(time)], RaceRules.Severity.INFO)
+
+
+## Pit stop request: `compound` 0..2, or -1 for the next set.
+func _try_pit(compound: int) -> void:
+	var refused := _rules.request_pit(_physics, compound)
+	if refused != "":
+		_hud.toast(refused)
+	else:
+		_dmg_shown = 0.0
+
+
+func _on_pit_finished() -> void:
+	_physics.launch_hold = _race.is_holding()
+	_dmg_shown = 0.0
+
+
+## Chequered flag, retirement, or the end of a practice session.
+func _on_session_finished(result: Dictionary) -> void:
+	if result.status == "DNF":
+		_hud.banner("RETIRED", Color(1.0, 0.4, 0.35), 4.0, true)
+		_result_timer = 4.0
+		_retire_camera()
+	elif result.status == "FINISHED" and int(result.session) == 0:
+		_hud.banner("CHEQUERED FLAG", Color.WHITE, 4.0, true)
+		_result_timer = 5.0
+	else:
+		_result_timer = 0.05
+
+
+## A retired car stays where it stopped and the camera circles it slowly until the results appear.
+func _retire_camera() -> void:
+	_cam_ctrl.mode_idx = CameraController.MODES.find("Orbit")
+	_cam_ctrl.orbit_height = 1.7
+	_cam_ctrl.orbit_radius = 7.0
+	_cam_ctrl.orbit_speed = 0.35
+	_cam_ctrl.view_shift = 0.0
+	_cam_ctrl.initialized = false
+	_sync_driver_visibility()
+
+
+func _show_results() -> void:
+	if _mode == Mode.RESULTS or _menus == null:
+		return
+	_mode = Mode.RESULTS
+	_result_timer = -1.0
+	var broke := _settings.record_result(_rules.last_result)
+	_hud.clear_banner()
+	_hud.visible = false
+	_menus.show_results(_rules.last_result, broke)
+	_apply_mute()
+
+
+## Dev: a made-up classification for `--screen=results` / `--screen=dnf` screenshots.
+func _debug_results(dnf: bool) -> void:
+	var laps: Array[Dictionary] = []
+	for t: float in [96.412, 94.871, 118.2, 93.905, 94.33]:
+		laps.append({"time": t, "valid": t < 100.0})
+	var pens: Array[Dictionary] = [{"seconds": 5.0, "reason": "TRACK LIMITS: THIRD WARNING", "lap": 2}]
+	var compounds: Array[int] = [1, 2]
+	var result := {
+		"status": "DNF" if dnf else "FINISHED", "reason": "SUSPENSION FAILURE (LEFT SIDE)", "session": 0, "total_laps": 5,
+		"laps_completed": 3 if dnf else 5, "race_time": 497.9, "penalty_seconds": 5.0, "total_time": 502.9,
+		"penalties": pens, "laps": laps, "best_lap": 93.905, "pit_stops": 1, "compounds": compounds,
+		"warnings": 3, "top_speed": 331.0,
+	}
+	_menus.show_results(result, {"lap": true, "race": true})
+
+
+## RETIRE (race) or END SESSION (practice) from the pause menu.
+func _on_retire_requested() -> void:
+	_toggle_pause()
+	if _rules.session == RaceRules.Session.RACE:
+		if _rules.is_over():
+			return
+		_rules.retire("DRIVER RETIRED")
+	else:
+		_rules.end_practice(_physics)
 
 
 # ---------------------------------------------------------------- impacts

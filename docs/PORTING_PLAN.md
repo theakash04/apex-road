@@ -20,14 +20,14 @@ Work is split into 6 stages. Each stage must end in a runnable, committed game.
 | Stage | Scope | Status |
 |---|---|---|
 | 1 | One car on a flat road: physics, camera, input, minimal HUD | **Done** |
-| 2 | **Changed scope:** the real Buddh International Circuit (closed loop, lap timing, minimap) instead of the endless road | **Done** (autopilot not ported yet) |
-| 3 | Time-of-day presets, the other 3 biomes, ocean, foliage | **Partly done:** 4 times of day, sky shader and street lamps (`time_of_day.gd`, `street_lights.gd`); trees, fence, grandstands, pit complex, hills and photo textures (`scenery.gd`, `shaders/surface_common.gdshaderinc`); other biomes and ocean are not |
-| 4 | Engine audio synthesis, skid marks, particles | **Partly done:** engine audio, wall-impact sparks and tyre smoke are in; skid marks are not |
-| 5 | Full HUD, splash/garage menus, all 12 cars, real car bodies | **Partly done:** the default car is now an F1 RB22 (`f1_car_builder.gd`), with G-meter, AUTO/MANUAL, shift lights and a race start; garage and the other 11 cars are not |
-| 6 | Polish: touch controls, pause, settings, export builds | **Partly done:** setup screen, pause menu, quit, saved settings (`game_menus.gd`, `game_settings.gd`); touch controls and export builds are not |
+| 2 | **Changed scope:** real circuits (closed loop, lap timing, minimap) instead of the endless road: Buddh International Circuit and the easier Spielberg Circuit, chosen on the setup screen (`circuit_catalog.gd`) | **Done** (autopilot not ported yet) |
+| 3 | Time-of-day presets, the other 3 biomes, ocean, foliage | **Partly done:** 4 times of day, sky shader and street lamps (`time_of_day.gd`, `street_lights.gd`); trees, fence, grandstands, a pit lane with pit wall, garages and entry/exit roads (`pit_lane.gd`), hills and photo textures (`scenery.gd`, `shaders/surface_common.gdshaderinc`); other biomes and ocean are not |
+| 4 | Engine audio synthesis, skid marks, particles | **Partly done:** engine audio, wall-impact sparks, tyre smoke, dust, skid marks and exhaust flames are in (`tyre_fx.gd`, `skid_marks.gd`) |
+| 5 | Full HUD, splash/garage menus, all 12 cars, real car bodies | **Partly done:** the default car is now an open-wheel AR-26 (`open_wheel_builder.gd`), with G-meter, AUTO/MANUAL, shift lights and a race start; the other 11 cars are not |
+| 6 | Polish: touch controls, pause, settings, export builds | **Partly done:** welcome screen, garage / session setup, options, pause, results, quit, saved settings and records (`game_menus.gd`, `game_settings.gd`), the race rules (`race_rules.gd`) and a rebuilt HUD (`hud.gd`, `ui_style.gd`); touch controls and export builds are not |
 
-> **Divergence from the original:** the default car is a Red Bull RB22 (2026 F1), built for this
-> port, and the game starts with an F1 style grid start. See [`F1_NOTES.md`](F1_NOTES.md). The
+> **Divergence from the original:** the default car is the AR-26 (an invented open-wheel racer), built for this
+> port, and the game starts with a standing grid start. See [`OPEN_WHEEL_NOTES.md`](OPEN_WHEEL_NOTES.md). The
 > GT3 RS is kept (it reproduces the original's numbers) and is what the physics comparison uses.
 
 ## 2. Repository map
@@ -44,6 +44,7 @@ scripts/
   flat_road.gd             stage-1 test track (still used by tests/physics_smoke.gd)
   circuit_world.gd         stage-2 Buddh circuit, implements the "world interface"
   circuit_visuals.gd       road/kerb/gravel/wall meshes, start gantry, ground plane
+  circuit_catalog.gd       the circuits you can choose (id, name, data file, start-line offset)
   track_data.gd            lat/lon polyline -> smooth closed loop of 6 m road nodes
   lap_timer.gd             lap/best/last timing from arc length
   engine_synth.gd          stage-4 engine sound model + DSP (port of EngineAudioSystem), no device code
@@ -55,11 +56,18 @@ scripts/
   hud.gd                   minimal HUD
 data/buddh_centerline.json circuit centre line from OpenStreetMap (ODbL)
 tools/fetch_buddh.js       regenerates that file (node; needs network unless given a saved response)
+data/spielberg_centerline.json, tools/fetch_spielberg.js   the second, easier circuit
 shaders/road_ground.gdshader   flat-road asphalt/markings/grass from WORLD position
 shaders/circuit_*.gdshader     circuit surfaces (UV-based ribbon) and ground
 tests/
   physics_smoke.gd         headless Godot physics check
   circuit_test.gd          circuit geometry, projection, lap timing, a driven lap
+  pit_lane_test.gd         pit wall / garage barriers, paved lane, a driven pass entry -> box -> exit
+  wall_fuzz_test.gd        random wall / pit-wall approaches never end inside a barrier
+  circuit_select_test.gd   the circuit catalog, per-circuit records, the setup screen's circuit buttons
+  gt_test.gd               the GT class (downloaded bodies built into cars, a lap each), the Endless Highway, the class choice and per-class records
+  car_setup_test.gd        the four cars (specs, builds, no real names), car setup effects on the road, saved tune
+  race_flow_test.gd        a whole race through Main: finish, DNF (stops, never reverses), practice, restart
   audio_test.gd            engine audio checks (pitch, levels, events, CPU); can write a demo WAV
   reference/compare_physics.js   runs the ORIGINAL JS physics for comparison
   reference/*audio*              render the ORIGINAL engine audio offline and diff its spectrum against the port
@@ -195,7 +203,7 @@ Not done / known gaps:
 - **Flat ground.** OSM has no elevation. The real circuit has gentle relief
   (a few metres); add a height profile to `data/` and feed `ground_y`, `up`
   and `lat_slope` from it.
-- No grandstands, trees, tyre stacks or pit lane; the wall is a plain barrier.
+- (Stage 1 note, now outdated: grandstands, trees and a pit lane were added later.)
   `get_nearby_colliders` returns an empty list.
 - Autopilot ("Zen Cruise", key P) is not ported. `tests/circuit_test.gd` has a
   small look-ahead driver that could be the starting point.

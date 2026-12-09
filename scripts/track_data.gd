@@ -37,7 +37,7 @@ static func load_json(path: String) -> TrackData:
 	var t := TrackData.new()
 	t.track_name = parsed.get("name", "")
 	t.source = parsed.get("source", "")
-	t._build(parsed.points)
+	t._build(parsed.points, bool(parsed.get("local", false)))
 	return t
 
 
@@ -85,14 +85,26 @@ func min_radius() -> float:
 
 # ---------------------------------------------------------------- building
 
-func _build(latlon: Array) -> void:
-	var pts := _to_local(latlon)
+func _build(latlon: Array, local: bool = false) -> void:
+	var pts := _local_points(latlon) if local else _to_local(latlon)
 	var dense := _catmull_rom_closed(pts)
 	dense = _resample_closed(dense, DENSE_STEP)
 	for _pass in 2:
 		dense = _smooth_closed(dense, SMOOTH_HALF_WINDOW)
 	var nodes := _resample_closed(dense, NODE_SPACING)
 	_finish(nodes)
+
+
+## Points that are already in metres (x, z), as the generated open road has them.
+func _local_points(pts_in: Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p: Array in pts_in:
+		var v := Vector2(p[0], p[1])
+		if out.is_empty() or v.distance_to(out[out.size() - 1]) > MIN_POINT_GAP:
+			out.append(v)
+	if out.size() > 1 and out[0].distance_to(out[out.size() - 1]) <= MIN_POINT_GAP:
+		out.resize(out.size() - 1)
+	return out
 
 
 func _to_local(latlon: Array) -> PackedVector2Array:

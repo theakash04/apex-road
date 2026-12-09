@@ -1,8 +1,8 @@
-class_name F1CarBuilder
+class_name OpenWheelBuilder
 extends RefCounted
-## Builds an open-wheel 2026-regulation Formula 1 car (modelled on the Oracle Red
-## Bull Racing RB22) out of lofted shells and primitives. Nothing is downloaded:
-## the whole car is generated in code, so there are no logos or sponsor decals.
+## Builds an invented open-wheel racing car (2026-style rules, the AR-26) out of lofted
+## shells and primitives. Nothing is downloaded: the whole car is generated in code, so there
+## are no logos, sponsor decals or team liveries.
 ##
 ## Car space: +X right, +Y up, nose toward -Z, rear toward +Z. Dimensions follow the
 ## 2026 rules: 3.4 m wheelbase, 1.9 m maximum width, narrower tyres (300 / 375 mm).
@@ -27,22 +27,26 @@ static func build(m: CarModel) -> void:
 	parent.position.y = -0.03
 	m.body_group.add_child(parent)
 
-	# 2022-2025 ground-effect cars (RB19) and 2026 cars (RB22) share the parts but differ in shape.
-	var is22: bool = spec.body_style == "f1_2022"
+	# 2022-2025 ground-effect cars (AR-23) and 2026 cars (AR-26) share the parts but differ in shape.
+	var is22: bool = spec.body_style == "gen22"
+	# "classic": the naturally aspirated era. It reuses the 2026 shell but has no halo, a fixed front wing and
+	# the passive drag-reduction flap, and runs smaller wheels.
+	var classic: bool = spec.body_style == "classic"
 	m.flap_closed_deg = -28.0
 	m.flap_open_deg = -4.0
 
 	_build_monocoque(parent, is22)
 	_build_sidepods(parent, is22)
 	_build_floor(parent, lf, lr, is22)
-	_build_cockpit(parent, m)
+	_build_cockpit(parent, m, not classic)
 	_build_airbox_and_fin(parent, is22)
 	_build_tcam_pod(parent, spec)
-	_build_front_wing(parent, m, lf, is22)
-	_build_rear_wing(parent, m, lr, is22)
+	_build_front_wing(parent, m, lf, is22, classic)
+	_build_rear_wing(parent, m, lr, is22, classic)
 	_build_suspension(parent, spec, lf, lr)
 	_build_wheels(m.body_group, m, spec, lf, lr)
 	_build_lights_and_exhaust(parent, m, lr)
+	_build_details(parent, m, spec, lf, lr, is22)
 
 
 # ---------------------------------------------------------------- materials
@@ -51,9 +55,21 @@ static func _make_materials(spec: CarSpec) -> Dictionary:
 	var d := {}
 	d.paint = _mat(spec.body_color, 0.18, 0.32, 0.6)
 	d.paint_light = _mat(spec.body_color.lightened(0.18), 0.35, 0.3, 0.8)
+	for k in ["paint", "paint_light"]:
+		(d[k] as StandardMaterial3D).clearcoat_enabled = true
+		(d[k] as StandardMaterial3D).clearcoat = 0.8
+		(d[k] as StandardMaterial3D).clearcoat_roughness = 0.12
 	d.red = _mat(spec.accent_color, 0.3, 0.3, 1.0)
 	d.yellow = _mat(spec.caliper_color, 0.2, 0.35, 0.6)
-	d.carbon = _mat(Color(0.035, 0.037, 0.045), 0.5, 0.38, 0.0)
+	d.carbon = _mat(Color(0.05, 0.052, 0.062), 0.5, 0.34, 0.0)
+	var weave := _weave_texture()
+	(d.carbon as StandardMaterial3D).albedo_texture = weave
+	(d.carbon as StandardMaterial3D).uv1_triplanar = true
+	(d.carbon as StandardMaterial3D).uv1_scale = Vector3(9.0, 9.0, 9.0)
+	(d.carbon as StandardMaterial3D).clearcoat_enabled = true
+	(d.carbon as StandardMaterial3D).clearcoat = 0.5
+	(d.carbon as StandardMaterial3D).clearcoat_roughness = 0.2
+	d.number = _mat(Color(0.97, 0.97, 0.98), 0.0, 0.5, 0.0)
 	d.black = _mat(Color(0.012, 0.012, 0.014), 0.1, 0.7, 0.0)
 	d.tyre = _rubber_mat()
 	d.rim = _mat(Color(0.42, 0.43, 0.46), 0.95, 0.3, 0.0)
@@ -237,7 +253,7 @@ static func _build_sidepods(parent: Node3D, is22: bool = false) -> void:
 			[2.05, side * 0.18, 0.18, 0.05, 0.07],
 		]
 		if is22:
-			# RB19: a larger inlet and a deep undercut with a steep downwash ramp, so the
+			# AR-23: a larger inlet and a deep undercut with a steep downwash ramp, so the
 			# sidepod's lower edge sweeps up and the rear drops away.
 			secs = [
 				[-0.62, side * 0.41, 0.30, 0.15, 0.175],
@@ -279,7 +295,7 @@ static func _build_floor(parent: Node3D, lf: float, lr: float, is22: bool = fals
 			_box(parent, Vector3(0.012, 0.09, 0.45), Vector3(side * 0.62, 0.13, -0.15), _mats.carbon)
 
 
-static func _build_cockpit(parent: Node3D, m: CarModel) -> void:
+static func _build_cockpit(parent: Node3D, m: CarModel, with_halo: bool = true) -> void:
 	var cockpit := Node3D.new()
 	cockpit.name = "Cockpit"
 	parent.add_child(cockpit)
@@ -294,6 +310,7 @@ static func _build_cockpit(parent: Node3D, m: CarModel) -> void:
 	var helmet := SphereMesh.new()
 	helmet.radius = 0.135
 	helmet.height = 0.27
+	m.helmet_mat = _mats.helmet
 	_add_mesh(m.head, helmet, _mats.helmet, Vector3(0, 0.06, 0))
 	_box(m.head, Vector3(0.2, 0.055, 0.1), Vector3(0, 0.07, -0.12), _mats.visor)
 	_box(m.head, Vector3(0.1, 0.05, 0.08), Vector3(0, 0.18, 0), _mats.red)  # helmet stripe
@@ -327,19 +344,23 @@ static func _build_cockpit(parent: Node3D, m: CarModel) -> void:
 		m.arm_hands.append(Vector3(side * 0.14, -0.02, 0.0))
 
 	# Halo: front pillar from the nose, a swept arc over the cockpit, two rear mounts.
-	var halo_top := Vector3(0.0, 0.93, -0.62)
-	var halo_front_base := Vector3(0.0, 0.62, -0.78)
-	_tube(parent, halo_front_base, halo_top, 0.024, _mats.titanium)
-	for side in [-1.0, 1.0]:
-		var pts: Array[Vector3] = [
-			halo_top,
-			Vector3(side * 0.1, 0.915, -0.52),
-			Vector3(side * 0.23, 0.87, -0.3),
-			Vector3(side * 0.29, 0.8, -0.05),
-			Vector3(side * 0.3, 0.7, 0.18),
-		]
-		for i in pts.size() - 1:
-			_tube(parent, pts[i], pts[i + 1], 0.02, _mats.titanium)
+	if with_halo:
+		var halo_top := Vector3(0.0, 0.93, -0.62)
+		var halo_front_base := Vector3(0.0, 0.62, -0.78)
+		_tube(parent, halo_front_base, halo_top, 0.024, _mats.titanium)
+		for side in [-1.0, 1.0]:
+			var pts: Array[Vector3] = [
+				halo_top,
+				Vector3(side * 0.1, 0.915, -0.52),
+				Vector3(side * 0.23, 0.87, -0.3),
+				Vector3(side * 0.29, 0.8, -0.05),
+				Vector3(side * 0.3, 0.7, 0.18),
+			]
+			for i in pts.size() - 1:
+				_tube(parent, pts[i], pts[i + 1], 0.02, _mats.titanium)
+	else:
+		# Without a halo the driver's head and the open cockpit show: a tall padded headrest and roll-over hoop.
+		_box(parent, Vector3(0.3, 0.1, 0.1), Vector3(0.0, 0.83, 0.3), _mats.carbon)
 
 	# Mirrors on short stalks
 	for side in [-1.0, 1.0]:
@@ -372,7 +393,7 @@ static func _build_tcam_pod(parent: Node3D, spec: CarSpec) -> void:
 
 # ---------------------------------------------------------------- wings
 
-static func _build_front_wing(parent: Node3D, m: CarModel, lf: float, is22: bool = false) -> void:
+static func _build_front_wing(parent: Node3D, m: CarModel, lf: float, is22: bool = false, classic: bool = false) -> void:
 	var wing := Node3D.new()   # whole front wing: bends and droops when it hits something
 	parent.add_child(wing)
 	m.front_wing = wing
@@ -388,7 +409,7 @@ static func _build_front_wing(parent: Node3D, m: CarModel, lf: float, is22: bool
 		flap.position = Vector3(0, 0.13 + 0.05 * i, wz + 0.14 + 0.07 * i)
 		wing.add_child(flap)
 		_box(flap, Vector3(hw * 2.0 - 0.04 - 0.06 * i, 0.016, 0.2), Vector3.ZERO, _mats.red if i == n - 1 else _mats.carbon, Vector3(-14.0 - 6.0 * i, 0, 0))
-		if not is22:
+		if not is22 and not classic:
 			m.front_flaps.append(flap)   # only the 2026 front wing is active
 	# Endplates (the 2022-25 wings have curled footplates that push air around the tyres)
 	for side in [-1.0, 1.0]:
@@ -405,7 +426,7 @@ static func wy_pivot(is22: bool) -> float:
 	return 0.86 if is22 else 0.80
 
 
-static func _build_rear_wing(parent: Node3D, m: CarModel, lr: float, is22: bool = false) -> void:
+static func _build_rear_wing(parent: Node3D, m: CarModel, lr: float, is22: bool = false, classic: bool = false) -> void:
 	var wz := lr + 0.88
 	var wing := Node3D.new()   # whole rear wing: droops when damaged
 	parent.add_child(wing)
@@ -420,8 +441,8 @@ static func _build_rear_wing(parent: Node3D, m: CarModel, lr: float, is22: bool 
 	# Fixed main plane
 	_box(wing, Vector3(hw * 2.0 - 0.02, 0.022, 0.26), Vector3(0, wy - 0.12, wz + 0.1), _mats.carbon, Vector3(-9, 0, 0))
 	m.rear_flap = Node3D.new()
-	if is22:
-		# DRS flap, hinged at its trailing edge: opening lifts the leading edge, slotting the wing.
+	if is22 or classic:
+		# Drag-reduction flap, hinged at its trailing edge: opening lifts the leading edge, slotting the wing.
 		m.rear_flap.position = Vector3(0, wy + 0.1, wz + 0.14)
 		wing.add_child(m.rear_flap)
 		_box(m.rear_flap, Vector3(hw * 2.0 - 0.02, 0.02, 0.24), Vector3(0, 0, -0.12), _mats.red)
@@ -577,7 +598,7 @@ static func _disc(radius: float, height: float, segs: int = 36) -> CylinderMesh:
 
 static func _build_wheels(parent: Node3D, m: CarModel, spec: CarSpec, lf: float, lr: float) -> void:
 	var r := spec.wheel_radius
-	var r_rim := 0.2286   # 18-inch rim
+	var r_rim := spec.rim_radius   # 18-inch rim (0.2286) on the modern cars, 13-inch (0.165) on the older ones
 	m.tyre_ring_mat = _mat(TyreModel.COLORS[1], 0.0, 0.55, 0.0)
 	m.tyre_ring_mat.emission_enabled = true
 	m.tyre_ring_mat.emission = TyreModel.COLORS[1]
@@ -637,6 +658,117 @@ static func _build_wheels(parent: Node3D, m: CarModel, spec: CarSpec, lf: float,
 
 			m.add_wheel(pivot, spin, front, x, z)
 			m.add_wheel_blur(face, blur_mat)
+
+
+# ---------------------------------------------------------------- details
+
+## A fine twill weave for the carbon-fibre parts: light and dark diagonal tows.
+static func _weave_texture() -> ImageTexture:
+	var n := 32
+	var img := Image.create(n, n, false, Image.FORMAT_RGB8)
+	for y in n:
+		for x in n:
+			var tow := ((x + y) / 2) % 2          # diagonal bands, two pixels wide
+			var cell := ((x / 8) + (y / 8)) % 2   # the weave direction flips between cells
+			var lit := (tow == 0) != (cell == 0)
+			var v := 0.62 if lit else 0.34
+			img.set_pixel(x, y, Color(v, v, v * 1.04))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Race number, wordmark, livery stripe and the smaller mechanical details that make the car read as
+## a real machine up close.
+static func _build_details(parent: Node3D, m: CarModel, spec: CarSpec, lf: float, lr: float, is22: bool) -> void:
+	# --- livery stripe: a narrow ridge down the nose and the engine cover
+	var stripe_a: Array = []
+	var nose_secs: Array = [[-2.55, 0.22, 0.04], [-1.95, 0.25, 0.085], [-1.45, 0.31, 0.125], [-0.95, 0.39, 0.18]]
+	if is22:
+		nose_secs = [[-2.75, 0.26, 0.05], [-2.05, 0.30, 0.10], [-1.5, 0.36, 0.14], [-0.95, 0.42, 0.19]]
+	for ns: Array in nose_secs:
+		stripe_a.append([ns[0], 0.0, float(ns[1]) + float(ns[2]) * 0.55, 0.036, float(ns[2]) * 0.5])
+	_add_mesh(parent, _loft(stripe_a, 2.0, 10), _mats.red)
+	var stripe_b: Array = [[1.05, 0.0, 0.545 + 0.255 * 0.55, 0.034, 0.255 * 0.5], [1.6, 0.0, 0.5 + 0.2 * 0.55, 0.03, 0.2 * 0.5], [2.15, 0.0, 0.44 + 0.14 * 0.55, 0.026, 0.14 * 0.5]]
+	_add_mesh(parent, _loft(stripe_b, 2.0, 10), _mats.red)
+
+	# --- decals: race number (nose top and both sidepods) and the wordmark on the engine-cover fin
+	m.number_labels.clear()
+	var nose_top := Vector3(0.0, 0.355 + (0.04 if is22 else 0.0), -1.68)
+	var tilt := 16.0                        # the nose slopes up towards the cockpit
+	_decal(m, parent, "07", Vector3(0.0, nose_top.y + 0.012, nose_top.z), Vector3(-90.0 + tilt, 0.0, 0.0), 0.11, true)
+	for side in [-1.0, 1.0]:
+		_decal(m, parent, "07", Vector3(side * (0.655 if not is22 else 0.675), 0.31, 0.25), Vector3(0.0, side * 90.0, 0.0), 0.2, true)
+		_decal(m, parent, "APEX", Vector3(side * 0.0125, 0.74, 1.5), Vector3(0.0, side * 90.0, 0.0), 0.13, false)
+	# wordmark on the front wing main plane (read from the front) and on the rear wing endplates
+	var wz := -lf - (0.9 if is22 else 0.78)
+	_decal(m, parent, "APEX", Vector3(0.0, 0.112, wz + 0.02), Vector3(-90.0 - 4.0, 0.0, 180.0), 0.09, false)
+	var rwz := lr + 0.88
+	var rwy := 0.80 if not is22 else 0.86
+	var rhw := 0.5 if not is22 else 0.53
+	for side in [-1.0, 1.0]:
+		_decal(m, parent, "APEX", Vector3(side * (rhw + 0.012), rwy + 0.06, rwz + 0.04), Vector3(0.0, side * 90.0, 0.0), 0.09, false)
+
+	# --- engine-cover cooling louvres
+	for side in [-1.0, 1.0]:
+		for k in 5:
+			_box(parent, Vector3(0.012, 0.022, 0.11), Vector3(side * (0.205 - 0.018 * float(k)), 0.64 - 0.024 * float(k), 1.1 + 0.15 * float(k)), _mats.black, Vector3(0, 0, side * (-28.0 + 4.0 * float(k))))
+	# --- sidepod cooling gills
+	for side in [-1.0, 1.0]:
+		for k in 4:
+			_box(parent, Vector3(0.012, 0.045, 0.12), Vector3(side * (0.64 - 0.02 * float(k)), 0.4, 0.78 + 0.16 * float(k)), _mats.black)
+	# --- front wing: vertical strakes (vortex generators) and cascade winglets above the endplates
+	for side in [-1.0, 1.0]:
+		for x in [0.28, 0.46, 0.64]:
+			_box(parent, Vector3(0.01, 0.07, 0.26), Vector3(side * x, 0.12, wz + 0.1), _mats.carbon)
+		_box(parent, Vector3(0.2, 0.012, 0.14), Vector3(side * 0.82, 0.33, wz + 0.2), _mats.carbon, Vector3(-12, 0, side * 8.0))
+		_box(parent, Vector3(0.14, 0.012, 0.12), Vector3(side * 0.84, 0.4, wz + 0.24), _mats.red, Vector3(-12, 0, side * 8.0))
+
+	# --- driver: shoulder harness and the head-and-neck collar
+	if m.driver != null:
+		for side in [-1.0, 1.0]:
+			_box(m.driver, Vector3(0.05, 0.015, 0.3), Vector3(side * 0.09, 0.765, 0.12), _mats.red, Vector3(-18.0, 0, 0))
+		_box(m.driver, Vector3(0.26, 0.06, 0.12), Vector3(0.0, 0.775, 0.19), _mats.carbon)
+	# --- mirror glass
+	for side in [-1.0, 1.0]:
+		_box(parent, Vector3(0.12, 0.055, 0.004), Vector3(side * 0.6, 0.69, -0.484), _mats.visor)
+	# --- sidewall lettering that turns with the wheels
+	var r := spec.wheel_radius
+	for w_i in m._wheel_spins.size():
+		var spin: Node3D = m._wheel_spins[w_i]
+		var front: bool = m._wheel_is_front[w_i]
+		var tw: float = spec.tyre_width_front if front else spec.tyre_width_rear
+		for sd in [-1.0, 1.0]:
+			var lab := _label3d("APEX", 0.055, _mats.number)
+			lab.position = Vector3(sd * tw * 0.5 * 0.97, r * 0.84, 0.0)
+			spin.add_child(lab)
+			lab.rotation_degrees = Vector3(0.0, sd * 90.0, 0.0)
+			lab.modulate = Color(1, 1, 1, 0.55)
+
+
+## A flat text decal (race number or wordmark) on a body surface.
+static func _decal(m: CarModel, parent: Node3D, text: String, pos: Vector3, rot_deg: Vector3, size: float, is_number: bool) -> void:
+	var lab := _label3d(text, size, _mats.number)
+	lab.position = pos
+	lab.rotation_degrees = rot_deg
+	parent.add_child(lab)
+	if is_number:
+		m.number_labels.append(lab)
+
+
+static func _label3d(text: String, size: float, _mat: Material) -> Label3D:
+	var lab := Label3D.new()
+	lab.text = text
+	lab.font = UiStyle.title()
+	lab.font_size = 96
+	lab.pixel_size = size / 96.0
+	lab.outline_size = 10
+	lab.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
+	lab.modulate = Color(1, 1, 1, 1)
+	lab.shaded = true
+	lab.double_sided = false
+	lab.alpha_cut = Label3D.ALPHA_CUT_OPAQUE_PREPASS
+	lab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return lab
 
 
 # ---------------------------------------------------------------- lights, exhaust

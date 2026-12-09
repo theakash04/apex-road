@@ -52,13 +52,14 @@ cd apex-roads-godot
 godot --path .
 ```
 
-The window opens at 1600x900 on the **setup screen**: type your driver name, choose the car
-(RB22 or RB19), tyre compound, time of day, gearbox and driver aids, and press **START RACE**
+The window opens at 1600x900 on the **welcome screen**. Choose RACE or FREE PRACTICE, then in the
+garage type your driver name, pick a race number, helmet colour and the class (OPEN-WHEEL or GT CARS, chosen on the welcome screen), the car (AR-26, AR-23, AR-10 or AR-04; AG-3, AG-2 or AG-5), the circuit (the Endless Highway is free drive only) and the car setup, the
+race length, tyre compound, time of day, gearbox and driver aids, and press **START RACE**
 (or Enter). The race begins by itself: warm-up blips, five red lights, lights out. **Esc**
 pauses the game (resume, restart, change setup, sound, quit); the Quit buttons close the
 application. Drive over the
 chequered line to start lap 1; the HUD shows lap, last and best times, a minimap, a G-meter and
-shift lights. See [`F1_NOTES.md`](F1_NOTES.md) for the car and the rules.
+shift lights. See [`OPEN_WHEEL_NOTES.md`](OPEN_WHEEL_NOTES.md) for the car and the rules.
 
 ### Controls
 
@@ -70,16 +71,17 @@ shift lights. See [`F1_NOTES.md`](F1_NOTES.md) for the car and the rules.
 | Space | Handbrake |
 | E / Q (or Ctrl) | Shift up / down (switches to manual) |
 | F | Neutral rev |
-| Shift | RB22: overtake mode. RB19: hold for DRS on a straight |
+| Shift | AR-26: overtake mode. AR-23 and AR-10: hold for the flap on a straight (AR-04 has none) |
 | M | Manual / automatic gearbox (the HUD shows AUTO or MANUAL) |
-| T | Driver aids: OFF / SPORT / ON (traction control; on the F1 car also the brake assist that stops lock-ups) |
+| T | Driver aids: OFF / SPORT / ON (traction control; on the open-wheel cars also the brake assist that stops lock-ups) |
 | B | Parking brake |
 | C | Cycle camera (Chase, T-Cam, T-Cam Rear, Helmet, Halo, Nose, Shoulder, Orbit; Helmet, Halo and Shoulder use the close cabin sound) |
 | F2 | Cycle graphics quality (LOW, MEDIUM, HIGH, ULTRA) |
 | F3 | Show / hide the FPS counter |
 | Esc | Pause menu (resume, restart, change setup, sound, quit game) |
-| K | Switch car: RB22 / RB19 (only when stopped) |
+| K | Switch car inside the chosen class (only when stopped) |
 | P | Pit stop when stopped: next compound, new tyres, car repaired |
+| L | Pit limiter (80 km/h). It also switches on by itself at the pit entry and off at the exit |
 | Y | Time of day: Midday / Golden hour / Dusk / Night |
 | N | Mute / unmute sound |
 | R | Restart the race from the grid |
@@ -107,11 +109,11 @@ node tests/reference/compare_physics.js
 godot --headless --path . --script res://tests/circuit_test.gd
 
 # 5. Engine audio: pitch tracking, levels, events and CPU cost (no sound device needed).
-#    Add `-- --car=rb22` to test the F1 sound profile.
+#    Add `-- --car=ar26` to test the open-wheel sound profile.
 godot --headless --path . --script res://tests/audio_test.gd
 
-# 6. The F1 car's numbers, the start procedure, and both gearbox modes.
-godot --headless --path . --script res://tests/f1_smoke.gd -- --car=rb22
+# 6. The open-wheel car numbers, the start procedure, and both gearbox modes.
+godot --headless --path . --script res://tests/open_wheel_smoke.gd -- --car=ar26
 godot --headless --path . --script res://tests/race_start_test.gd
 godot --headless --path . --script res://tests/gearbox_test.gd
 godot --headless --path . --script res://tests/tyre_test.gd
@@ -119,6 +121,11 @@ godot --headless --path . --script res://tests/collision_test.gd
 godot --headless --path . --script res://tests/menu_test.gd
 godot --headless --path . --script res://tests/scenery_test.gd
 godot --headless --path . --script res://tests/camera_quality_test.gd
+godot --headless --path . --script res://tests/race_rules_test.gd   # track limits, penalties, DNF, pit stop, tyre rule
+godot --headless --path . --script res://tests/pit_lane_test.gd     # pit wall and garages, paved lane, a pass entry -> box -> exit
+godot --headless --path . --script res://tests/race_flow_test.gd    # a whole race through Main, results, restart
+godot --headless --path . --script res://tests/wall_fuzz_test.gd    # random approaches to the walls and pit wall: nothing ends inside a barrier
+godot --headless --path . --script res://tests/circuit_select_test.gd # circuit catalog, records per circuit, setup-screen selector
 ```
 
 Check 5 can also write a short scripted drive (start, idle, three pulls with
@@ -144,7 +151,7 @@ This holds full throttle, saves a PNG after about 4 s and exits. Add
 `--at=<metres>` to start that far into the lap (the lap is about 5120 m, the start
 line is at 4720 m) so you can look at a corner or the kerbs. `--cam=0..7`
 picks the camera (Chase, T-Cam, T-Cam Rear, Helmet, Halo, Nose, Shoulder, Orbit), `--quality=0..3` the graphics preset, `--time=0..3` the time of day,
-`--menu` shows the setup screen (`--menu --pause` the pause menu), `--seq` runs the start sequence (with `--frames=470` you get the lights). The arguments after
+`--menu` shows the welcome screen (`--screen=setup|options|controls|results|dnf` another menu screen, `--menu --pause` the pause menu), `--seq` runs the start sequence (with `--frames=470` you get the lights). The arguments after
 the lone `--` go to the game, not to Godot. Use this to check visual changes.
 
 To "play" without a keyboard, `--bot` hands the car to a scripted driver (`auto_driver.gd`);
@@ -221,7 +228,7 @@ Workflow:
 
 ## 8. Where the project is heading
 
-Stages 1 (flat road) and 2 (Buddh International Circuit) are done, plus an F1 car, a race start,
+Stages 1 (flat road) and 2 (Buddh International Circuit) are done, plus an open-wheel car, a race start,
 four times of day and street lamps. Circuit follow-ups: elevation, scenery (trees,
 grandstands), autopilot. Then the garage and the other cars. The full roadmap is in
 [`PORTING_PLAN.md`](PORTING_PLAN.md).

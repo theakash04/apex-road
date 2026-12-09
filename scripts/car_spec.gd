@@ -77,12 +77,39 @@ extends Resource
 @export var shift_light_start: float = 0.82
 ## Open-wheeler: the model builder draws open wheels and the HUD shows a LED bar.
 @export var open_wheel: bool = false
+## Which class the car belongs to: "open" (open-wheel) or "gt" (road-going race cars). The first screen chooses one.
+@export var series: String = "open"
+## A car that races on the circuits (walls, pit lane, tyre rules) but is not an open-wheeler: the GT cars.
+@export var circuit_car: bool = false
+## A downloaded 3D model (a .glb under assets/cars) used instead of the built-in body; see ImportedCarBuilder.
+@export var model_path: String = ""
+## Length (m) the model is scaled to, and the names of the model's materials that take the body colour.
+@export var body_length: float = 4.5
+@export var paint_materials: Array = []
+## Share of the downforce that loads the front axle (the rest loads the rear). Wing settings move it.
+@export var aero_front_share: float = 0.38
+## Share of the braking force that goes to the front axle (brake bias).
+@export var brake_bias: float = 0.65
+## Wheel rim radius (m): 0.2286 = the modern 18-inch wheels; older cars ran 13-inch wheels (0.165) with taller tyres.
+@export var rim_radius: float = 0.2286
 ## Four-corner tyre model (compound, temperature, wear, lock-ups). Off for the road car.
 @export var tyre_model: bool = false
 ## Tyre width (m) at the front and rear, for the model.
 @export var tyre_width_front: float = 0.30
 @export var tyre_width_rear: float = 0.30
-## Bodywork the F1 builder draws: "f1_2026" (RB22) or "f1_2022" (ground-effect cars such as the RB19).
-@export var body_style: String = "f1_2026"
-## DRS: a rear-wing flap the driver opens (hold the boost key) on a straight for less drag.
-@export var drs: bool = false
+## Bodywork the open-wheel builder draws: "gen26" (AR-26) or "gen22" (ground-effect-era cars such as the AR-23).
+@export var body_style: String = "gen26"
+## Drag-reduction flap: a rear-wing flap the driver opens (hold the boost key) on a straight for less drag.
+@export var flap: bool = false
+
+## --- Garage card (setup screen) ---
+## A short name and description, and 0..1 ratings for the stat bars (hand-tuned from the measured
+## numbers in docs/OPEN_WHEEL_NOTES.md; they are only a guide for choosing).
+@export var nickname: String = ""
+## The era of the car, shown on its card ("2026 rules", "naturally aspirated").
+@export var era: String = ""
+@export var blurb: String = ""
+@export var rating_speed: float = 0.5
+@export var rating_accel: float = 0.5
+@export var rating_grip: float = 0.5
+@export var rating_braking: float = 0.5

@@ -107,6 +107,9 @@ static func apply(idx: int, env: Environment, sun: DirectionalLight3D) -> void:
 	env.ssao_power = 1.6
 	env.ssao_detail = 0.6
 	env.ssao_light_affect = 0.35
+	env.adjustment_enabled = true          # a little more punch and colour
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.12
 	env.glow_enabled = (p["glow"] as float) > 0.0
 	env.glow_intensity = p["glow"]
 	env.glow_strength = 0.8

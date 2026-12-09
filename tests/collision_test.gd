@@ -41,7 +41,7 @@ func _init() -> void:
 	var world := CircuitWorld.new()
 	root.add_child(world)
 	await process_frame
-	for car_id in ["rb22", "rb19"]:
+	for car_id in ["ar26", "ar23"]:
 		print("== %s" % car_id)
 		for angle: float in [0.05, 0.2, 0.5, 1.0]:
 			for side: float in [-1.0, 1.0]:

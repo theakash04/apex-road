@@ -1,9 +1,9 @@
 extends SceneTree
 ## Performance numbers for any car on the flat test road. Run:
-##   godot --headless --path . --script res://tests/f1_smoke.gd -- --car=rb22
+##   godot --headless --path . --script res://tests/open_wheel_smoke.gd -- --car=ar26
 
 func _init() -> void:
-	var id := "rb22"
+	var id := "ar26"
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--car="):
 			id = a.substr(6)
@@ -11,7 +11,7 @@ func _init() -> void:
 	print("== ", spec.car_name, " (", spec.mass, " kg) ==")
 	var world := FlatRoad.new()
 	var p := VehiclePhysics.new(spec)
-	var inp := {"throttle": 1.0, "brake": 0.0, "steer": 0.0, "handbrake": 0.0, "neutral_rev": false, "boost": spec.drs}
+	var inp := {"throttle": 1.0, "brake": 0.0, "steer": 0.0, "handbrake": 0.0, "neutral_rev": false, "boost": spec.flap}
 	var dt := 1.0 / 120.0
 	var t := 0.0
 	var marks := {100.0: -1.0, 200.0: -1.0, 300.0: -1.0}

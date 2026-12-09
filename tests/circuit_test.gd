@@ -13,6 +13,7 @@ func _check(ok: bool, msg: String) -> void:
 
 
 func _init() -> void:
+	_circuit_basics("spielberg", 4310.0)
 	var world := CircuitWorld.new()
 	var d := world.data
 	print("== geometry: %s" % d.track_name)
@@ -66,7 +67,7 @@ func _init() -> void:
 		s -= 3.0
 	_check(not rev.running, "driving over the line backwards does not start a lap")
 
-	for id in ["gt3rs", "rb22", "rb19"]:
+	for id in ["gt3rs", "ar26", "ar23", "ar10", "ar04"]:
 		var spec := CarDatabase.by_id(id)
 		print("== a lap with a look-ahead driver (%s)" % spec.car_name)
 		_drive_lap(world, spec)
@@ -75,9 +76,37 @@ func _init() -> void:
 	quit(1 if _fails > 0 else 0)
 
 
+## The second circuit: geometry that the pit lane needs, and a lap with both open-wheel cars.
+func _circuit_basics(id: String, official_length: float) -> void:
+	var world := CircuitWorld.new(id)
+	var d := world.data
+	print("== circuit %s: %s" % [id, d.track_name])
+	print("  length %.1f m, %d nodes, min radius %.1f m, line at %.1f m" % [d.length, d.count, d.min_radius(), world.start_s])
+	_check(absf(d.length - official_length) < 60.0, "lap length within 60 m of %.0f m" % official_length)
+	_check(d.min_radius() > 12.0, "no corner tighter than 12 m radius")
+	var min_gap := INF
+	for i in range(0, d.count, 2):
+		for j in range(i + 60, d.count, 2):
+			if d.count - (j - i) < 60:
+				continue
+			min_gap = minf(min_gap, d.pos_at(i).distance_to(d.pos_at(j)))
+	_check(min_gap > 2.0 * CircuitWorld.ROAD_HALF + 8.0, "distant sections clear each other (%.1f m)" % min_gap)
+	# The pit lane runs from 230 m before the line to 290 m after: the road must be straight there.
+	var worst_k := 0.0
+	var s := world.start_s - 240.0
+	while s < world.start_s + 300.0:
+		worst_k = maxf(worst_k, absf(float(d.sample(s).curvature)))
+		s += 5.0
+	_check(worst_k < 1.0 / 400.0, "the road is straight along the pit lane (tightest radius %.0f m)" % (1.0 / maxf(worst_k, 1e-6)))
+	for car_id in ["ar26", "ar23", "ar10", "ar04"]:
+		var spec := CarDatabase.by_id(car_id)
+		print("== a lap with a look-ahead driver (%s, %s)" % [spec.car_name, id])
+		_drive_lap(world, spec)
+
+
 func _drive_lap(world: CircuitWorld, spec: CarSpec) -> void:
 	var d := world.data
-	var lat_a := 38.0 if spec.open_wheel else 14.0
+	var lat_a := 38.0 * spec.grip_rear / 2.05 if spec.open_wheel else 14.0
 	var look := 260 if spec.open_wheel else 150
 	var v_cap := 95.0 if spec.open_wheel else 90.0
 	var phys := VehiclePhysics.new(spec)

@@ -1,8 +1,8 @@
 class_name TyreModel
 extends RefCounted
-## Four-corner tyre model for the F1 car: compound, temperature and wear.
+## Four-corner tyre model for the open-wheel cars: compound, temperature and wear.
 ##
-## What it reproduces from real Formula 1 tyres (Pirelli dry slicks, see docs/F1_NOTES.md):
+## What it reproduces from real open-wheel racing slicks (see docs/OPEN_WHEEL_NOTES.md):
 ##   * Grip depends on temperature and the working window is narrow. Too cold and the rubber
 ##     cannot conform to the road (and slides, which makes it wear faster); too hot and it
 ##     loses strength and degrades.
@@ -12,7 +12,7 @@ extends RefCounted
 ##   * Wear is physical rubber loss. It lowers grip gently at first, then drops off steeply near
 ##     the end of the tyre's life (the "cliff"). Overheating accelerates it.
 ##   * Soft = most grip, least life; Hard = least grip, most life; Medium sits between. Real
-##     races use three of Pirelli's C1 to C5 compounds, painted red / yellow / white.
+##     races bring three dry compounds, marked with a red / yellow / white sidewall.
 ##   * Locking a front wheel flat-spots it, which costs front grip.
 ##
 ## Corner order everywhere: 0 front-left, 1 front-right, 2 rear-left, 3 rear-right.
@@ -42,6 +42,7 @@ const HEAT_LOCK := 14.0
 var compound: int = 1
 var ambient: float = 36.0       # track temperature (deg C)
 var temp: Array[float] = [START_TEMP, START_TEMP, START_TEMP, START_TEMP]
+var wear_enabled: bool = true   # free practice can switch wear off
 var wear: Array[float] = [0.0, 0.0, 0.0, 0.0]   # 0 new .. 1 finished
 var flat_spot: float = 0.0      # 0..1, from front lock-ups
 
@@ -143,6 +144,7 @@ func update(dt: float, speed: float, g_lat: float, u_lat_f: float, u_lat_r: floa
 		var grain := 1.0
 		if temp[i] < t_opt - 25.0 and (ul > 0.6 or ulong > 0.6):
 			grain = 1.4
-		wear[i] = minf(1.0, wear[i] + dt * WEAR_BASE * float(c.wear) * work * hot * grain)
+		if wear_enabled:
+			wear[i] = minf(1.0, wear[i] + dt * WEAR_BASE * float(c.wear) * work * hot * grain)
 
 	flat_spot = clampf(flat_spot + lock * dt * 0.12, 0.0, 1.0)

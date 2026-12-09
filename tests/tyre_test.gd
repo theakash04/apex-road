@@ -16,7 +16,7 @@ func _inp(th: float, br: float, steer: float) -> Dictionary:
 
 
 func _init() -> void:
-	var spec := CarDatabase.by_id("rb22")
+	var spec := CarDatabase.by_id("ar26")
 	var world := FlatRoad.new()
 
 	print("== grip window")
@@ -47,7 +47,7 @@ func _init() -> void:
 
 	print("== heating and wear in a corner")
 	var p := VehiclePhysics.new(spec)
-	_check(p.tyres != null, "the RB22 has the tyre model")
+	_check(p.tyres != null, "the AR-26 has the tyre model")
 	var start := p.tyres.temp[1]
 	while p.speed * 3.6 < 180.0:
 		p.step(DT, _inp(1.0, 0.0, 0.0), world)
