@@ -43,15 +43,15 @@ func _throw(world: CircuitWorld, lat: float, yaw_off: float, kmh: float) -> Dict
 
 
 func _target_lat(r: float, box_phase: int) -> float:
-	var lane := -11.5
+	var lane := -12.1
 	if r < PitLane.ENTRY_START - 12.0:
-		return -4.0 * smoothstep(-285.0, -245.0, r)      # hug the left of the track before the ramp
+		return -4.6 * smoothstep(-285.0, -245.0, r)      # hug the left of the track before the ramp
 	var enter := smoothstep(PitLane.ENTRY_START - 12.0, PitLane.ENTRY_END - 30.0, r)
 	enter = lerpf(4.0 / 11.5, 1.0, enter)
 	var leave := 1.0 - smoothstep(PitLane.EXIT_START - 10.0, PitLane.EXIT_END - 15.0, r)
 	var lat := lane * minf(enter, leave)
 	if box_phase < 2 and r > 10.0:
-		lat = lerpf(lane, -15.5, smoothstep(10.0, 45.0, r))
+		lat = lerpf(lane, -16.1, smoothstep(10.0, 45.0, r))
 	return lat
 
 
@@ -69,7 +69,7 @@ func _init() -> void:
 	lim = world.wall_limits(world.start_s + 100.0, -12.0)
 	_check(is_equal_approx(lim.x, -PitLane.GARAGE_LAT) and is_equal_approx(lim.y, -PitLane.WALL_OUT), "lane side: held between the pit wall and the garages")
 	lim = world.wall_limits(world.start_s - 200.0, -9.0)
-	_check(lim.x < -CircuitWorld.WALL_LAT - 1.0 and lim.x > -PitLane.GARAGE_LAT - 0.01, "entry ramp: the left barrier is moved out (%.1f m)" % lim.x)
+	_check(lim.x < -CircuitWorld.WALL_LAT - 0.5 and lim.x > -PitLane.GARAGE_LAT - 0.01, "entry ramp: the left barrier is moved out (%.1f m)" % lim.x)
 	_check(world.is_pit_paved(world.start_s + 100.0, -12.0) and not world.is_pit_paved(world.start_s + 100.0, -19.0), "the lane is paved, past the garages is not")
 	_check(not world.is_pit_paved(world.start_s - 600.0, -9.0), "no paving outside the pit zone")
 

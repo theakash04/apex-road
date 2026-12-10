@@ -9,9 +9,9 @@ extends Node3D
 ## already stops the car at ROAD_HALF + 3.4 m where `has_*_rail` is false. A
 ## visible barrier wall is built at that line (see CircuitVisuals).
 
-const ROAD_HALF := 6.6
+const ROAD_HALF := 7.2
 ## Lateral distance of the barrier face from the centre line (the wall the cars hit).
-const WALL_LAT := 11.0
+const WALL_LAT := 11.8
 var wall_lat: float = WALL_LAT
 ## The start/finish line sits this far before Turn 1 (the end of the main straight); set per circuit.
 var line_before_turn1: float = 400.0

@@ -12,8 +12,10 @@ extends RefCounted
 ## Rules (modelled on how open-wheel racing is run, with generic wording):
 ##   * TRACK LIMITS  All four wheels beyond the white line = the lap is deleted and you get a
 ##                   warning. The third warning is a 5 s time penalty and the count restarts.
-##   * DAMAGE        A collapsed corner (suspension) or a wrecked car retires from the race.
-##                   Visit the pit box to repair instead; the repair takes time.
+##   * DAMAGE        Serious structural damage (a badly hurt corner or 75 % overall) shows the
+##                   black-and-orange flag: pit for repairs before the end of the lap or you are
+##                   retired. 100 % damage (a destroyed corner or a wrecked car) retires at once.
+##                   Wing damage alone is not structural. The repair takes time in the pit box.
 ##   * STOPPED CAR   Stationary on the track for 20 s = retired. A warning starts at 10 s.
 ##   * PIT LANE      Enter by the entry road on the left of the main straight. The speed limit is
 ##                   80 km/h from the entry to the exit; going faster is a 5 s penalty (once per
@@ -49,7 +51,9 @@ const STRIKES_PER_PENALTY := 3
 const PENALTY_SECONDS := 5.0
 const TYRE_RULE_PENALTY := 20.0
 const TYRE_RULE_MIN_LAPS := 3
-const SUSPENSION_FAILURE := 0.97
+const SUSPENSION_FAILURE := 1.0
+const FLAG_CORNER := 0.6                              # a corner this damaged is a structural problem: black-and-orange flag
+const FLAG_TOTAL := 0.75
 const STOPPED_KMH := 4.0
 const STOPPED_WARN := 10.0
 const STOPPED_RETIRE := 20.0
@@ -100,6 +104,7 @@ var pit_total: float = 0.0
 var pit_work: float = 0.0              # the part of the stop that is tyres and repairs (after the penalty is served)
 var stopped_for: float = 0.0
 var damage_critical: bool = false
+var flag_laps: int = 0                  # laps completed when the black-and-orange flag was shown
 var pit_compound: int = -1            # the tyres being fitted while a stop runs
 var last_result: Dictionary = {}
 
@@ -292,17 +297,24 @@ func _check_stopped(dt: float, p: VehiclePhysics) -> void:
 		stopped_for = 0.0
 
 
+## Damage, as race control handles it: serious structural damage gets the black-and-orange flag (the
+## car must pit for repairs at the end of the lap it is shown); a car that cannot continue (100 %
+## damage, or a corner torn off) is retired; a driver who ignores the flag is retired too. Cosmetic
+## damage (a bent wing endplate) never does.
 func _check_damage(p: VehiclePhysics) -> void:
 	var worst_corner := maxf(p.damage_left, p.damage_right)
-	var all := p.damage_front + p.damage_rear + p.damage_left + p.damage_right
-	var crit := worst_corner >= 0.75 or p.damage_total() >= 0.8
+	var total := p.damage_total()
+	var crit := worst_corner >= FLAG_CORNER or total >= FLAG_TOTAL
 	if crit and not damage_critical:
-		message.emit("DAMAGE CRITICAL: PIT FOR REPAIRS", Severity.WARNING)
+		flag_laps = laps_completed
+		message.emit("BLACK AND ORANGE FLAG: PIT FOR REPAIRS THIS LAP", Severity.PENALTY)
 	damage_critical = crit
 	if worst_corner >= SUSPENSION_FAILURE:
 		retire("SUSPENSION FAILURE" + (" (LEFT SIDE)" if p.damage_left >= p.damage_right else " (RIGHT SIDE)"))
-	elif p.damage_total() >= 0.97 and all >= 2.4:
+	elif total >= 0.999:
 		retire("CAR WRECKED")
+	elif crit and laps_completed > flag_laps and not in_pit_lane:
+		retire("IGNORED BLACK AND ORANGE FLAG")
 
 
 # ---------------------------------------------------------------- penalties, laps, finish
@@ -338,10 +350,10 @@ func _serve_penalties() -> void:
 
 
 ## Called when a lap is completed. `valid` is false when the lap was deleted.
-func on_lap(time: float, valid: bool, p: VehiclePhysics) -> void:
+func on_lap(time: float, valid: bool, p: VehiclePhysics, sectors: Array = []) -> void:
 	if phase != Phase.RACING:
 		return
-	laps.append({"time": time, "valid": valid})
+	laps.append({"time": time, "valid": valid, "sectors": sectors.duplicate()})
 	laps_completed += 1
 	if session == Session.RACE:
 		if laps_completed >= total_laps:

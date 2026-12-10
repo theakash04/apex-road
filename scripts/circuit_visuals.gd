@@ -7,7 +7,7 @@ extends Node3D
 ## metres, arc length in metres); shaders/circuit_road.gdshader paints from that.
 ## Triangles are wound clockwise-front, as Godot expects.
 
-const GRAVEL_OUT := 9.0          # physics: off_road starts at ROAD_HALF + 2.4
+const GRAVEL_OUT := CircuitWorld.ROAD_HALF + 2.4   # physics: off_road starts at ROAD_HALF + 2.4
 const KERB_WIDTH := 1.3
 const KERB_CURVATURE := 1.0 / 260.0  # kerbs where the corner is tighter than this radius
 const KERB_PAD := 3              # extend kerbs this many nodes either side of a corner
@@ -15,6 +15,7 @@ const KERB_PAD := 3              # extend kerbs this many nodes either side of a
 const WALL_LAT := CircuitWorld.WALL_LAT
 const WALL_HEIGHT := 1.1
 const WALL_DEPTH := 0.5
+const WALL_TILE := 4.0           # metres of wall per texture tile
 const WALL_BLOCK := 2            # segments per red/white block
 const GROUND_SIZE := 3200.0
 const GROUND_SNAP := 24.0
@@ -62,6 +63,7 @@ func build(data: TrackData, start_s: float) -> void:
 	_add_pit_apron()
 	_add_grid_boxes()
 	_add_gantry()
+	_add_braking_boards()
 
 
 ## Keep the ground plane centred under the car. Call every frame.
@@ -178,10 +180,11 @@ func _add_walls() -> void:
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
 	var idx := PackedInt32Array()
-	var concrete_a := Color(0.62, 0.63, 0.62)
-	var concrete_b := Color(0.55, 0.56, 0.56)
-	var white := Color(0.78, 0.78, 0.75)
-	var red := Color(0.56, 0.10, 0.09)
+	var uvs := PackedVector2Array()
+	var concrete_a := Color(0.56, 0.57, 0.56)
+	var concrete_b := Color(0.50, 0.51, 0.51)
+	var white := Color(0.70, 0.70, 0.68)
+	var red := Color(0.44, 0.07, 0.07)
 	for side: float in [-1.0, 1.0]:
 		for i in n:
 			if side < 0.0 and (PitLane.has_wall(_rel(i)) or PitLane.has_wall(_rel(i + 1))):
@@ -211,6 +214,11 @@ func _add_walls() -> void:
 				verts.append(Vector3(face.x, WALL_HEIGHT, face.y))
 				verts.append(Vector3(face.x, WALL_HEIGHT, face.y))
 				verts.append(Vector3(back.x, WALL_HEIGHT, back.y))
+				var u := float(i + e) * _d.ds / WALL_TILE
+				uvs.append(Vector2(u, 1.0))
+				uvs.append(Vector2(u, 0.0))
+				uvs.append(Vector2(u, 0.0))
+				uvs.append(Vector2(u, 0.0))
 				for v in 4:
 					normals.append(inner_n if v < 2 else Vector3.UP)
 					colors.append(col)
@@ -219,9 +227,66 @@ func _add_walls() -> void:
 			idx.append_array([base + 2, base + 6, base + 3, base + 3, base + 6, base + 7])    # cap
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.75
+	mat.albedo_texture = _wall_texture()
+	mat.roughness = 0.82
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_add_mesh("Walls", _to_mesh(verts, normals, PackedVector2Array(), colors, idx), mat, true)
+	_add_mesh("Walls", _to_mesh(verts, normals, uvs, colors, idx), mat, true)
+
+
+## Greyscale concrete-barrier detail multiplied into the wall colour: a panel seam each WALL_TILE metres,
+## a dirty band at the foot, a bright top edge, and fine grain, so a lit wall is not one flat colour.
+func _wall_texture() -> ImageTexture:
+	var w := 64
+	var h := 64
+	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	for y in h:
+		var v := float(y) / float(h - 1)          # 0 top .. 1 bottom
+		var base := 0.95
+		if v < 0.09:
+			base = 1.0                             # sun-bleached top edge
+		elif v > 0.82:
+			base = lerpf(0.86, 0.58, (v - 0.82) / 0.18)   # dirt and tyre rub at the foot
+		elif absf(v - 0.5) < 0.03:
+			base = 0.8                             # horizontal joint
+		for x in w:
+			var g := base * (0.93 + 0.07 * rng.randf())
+			if x < 2 or x > w - 3:
+				g *= 0.62                          # panel seam
+			img.set_pixel(x, y, Color(g, g, g))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Braking-distance boards (150 / 100 / 50 m) before every tight corner that follows a fast stretch.
+## Besides telling you where to brake they give the eye something near the track to measure speed by.
+func _add_braking_boards() -> void:
+	var n := _d.count
+	var last_corner := -1.0e9
+	var red := Color(0.78, 0.1, 0.1)
+	for i in n:
+		var k := absf(_d.curvature[i])
+		if k < 1.0 / 130.0:
+			continue
+		var s := float(i) * _d.ds
+		if s - last_corner < 250.0:
+			last_corner = s
+			continue
+		# Only after a fast, open stretch.
+		var open_before := true
+		for back in range(2, int(160.0 / _d.ds) + 2):
+			if absf(_d.curvature[(i - back + n) % n]) > 1.0 / 400.0 * 2.0:
+				open_before = false
+				break
+		last_corner = s
+		if not open_before:
+			continue
+		for dist in [150.0, 100.0, 50.0]:
+			var r := PitLane.rel(s - dist, _start_s, _d.length)
+			if PitLane.in_zone(r):
+				continue
+			_add_board(r, WALL_LAT + 1.2, str(int(dist)), "", red, 0.0)
 
 
 func _add_gantry() -> void:

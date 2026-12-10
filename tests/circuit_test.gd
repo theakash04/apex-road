@@ -110,6 +110,7 @@ func _drive_lap(world: CircuitWorld, spec: CarSpec) -> void:
 	var look := 260 if spec.open_wheel else 150
 	var v_cap := 95.0 if spec.open_wheel else 90.0
 	var phys := VehiclePhysics.new(spec)
+	var drv := AutoDriver.new(spec.open_wheel)
 	var slot := world.grid_slot()
 	phys.reset(slot.pos, slot.yaw)
 	var lt := LapTimer.new()
@@ -126,21 +127,7 @@ func _drive_lap(world: CircuitWorld, spec: CarSpec) -> void:
 	var done_time := -1.0
 	while t < 400.0 and done_time < 0.0:
 		proj = world.project_onto_road(phys.pos.x, phys.pos.z, phys.current_node_idx)
-		var v := maxf(phys.speed, 1.0)
-		# Aim at a point ahead on the centre line.
-		var ahead := d.sample(proj.s + 8.0 + v * 0.55)
-		var target: Vector2 = ahead.pos
-		var want := atan2(-(target.x - phys.pos.x), -(target.y - phys.pos.z))
-		var err := wrapf(want - phys.yaw, -PI, PI)
-		var steer := clampf(err * 2.2, -1.0, 1.0)
-		# Speed limit from the tightest curvature in the next ~150 m.
-		var k := 0.0
-		for a in range(0, look, 10):
-			k = maxf(k, absf(d.sample(proj.s + a)["curvature"] as float))
-		var vmax := minf(sqrt(lat_a / maxf(k, 1e-4)), v_cap)
-		var throttle := clampf((vmax - v) * 0.25, 0.0, 1.0)
-		var brake := clampf((v - vmax) * 0.25, 0.0, 1.0)
-		var inp := {"throttle": throttle, "brake": brake, "steer": steer, "handbrake": 0.0, "neutral_rev": false, "boost": false}
+		var inp := drv.drive(phys, world)
 		proj = phys.step(dt, inp, world)
 		max_lat = maxf(max_lat, absf(proj.lat_offset))
 		max_g = maxf(max_g, absf(phys.g_lat))

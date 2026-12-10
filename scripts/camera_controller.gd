@@ -30,11 +30,17 @@ var orbit_angle: float = 0.72
 var orbit_speed: float = 0.3
 var orbit_height: float = 1.5
 var orbit_radius: float = -1.0
+## World direction (radians, as atan2(x, z)) the orbit camera should favour: it then sways about it instead of
+## circling the car. Used by the retired-car view so the camera stays on the track side of a barrier.
+var orbit_center: float = INF
 var smooth_fov: float = 60.0
 var head_sway_x: float = 0.0
 var head_sway_z: float = 0.0
 var shake_amt: float = 0.0
+var cam_roll: float = 0.0
 var brake_nod: float = 0.0
+var _cam_ground_y: float = INF
+var _cam_slope: float = 0.0
 var _impact_amp: float = 0.0
 var _impact_time: float = 0.0
 ## Sideways shift of the picture (frustum offset) so the car can sit beside the setup panel.
@@ -45,7 +51,7 @@ var _cam_yaw: float = 0.0           # smoothed heading used by the chase camera
 var _chase_back: float = 6.0
 var _chase_up: float = 2.0
 var _chase_side: float = 0.0
-var _look_ahead: float = 14.0
+var _look_ahead: float = 20.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -87,6 +93,7 @@ func tag_color(spec: CarSpec) -> Color:
 
 
 func cycle() -> String:
+	orbit_center = INF
 	mode_idx = (mode_idx + 1) % MODES.size()
 	while no_driver_views and DRIVER_VIEWS.has(MODES[mode_idx]):
 		mode_idx = (mode_idx + 1) % MODES.size()
@@ -134,6 +141,8 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 			_chase_back = spec.cam_chase_back
 			_chase_up = spec.cam_chase_height
 			_chase_side = 0.0
+			_cam_ground_y = INF
+			_cam_slope = 0.0
 			initialized = true
 		# Turn with the car (its yaw rate) first, then ease the small remaining error.
 		if mode == "Chase":
@@ -146,28 +155,52 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 		var car_pos := physics.pos
 
 		if mode == "Chase":
-			# Open-wheelers: a close, low camera right behind the car (like the arcade racers), so the car
-			# fills the picture, stays locked in the middle and the scenery visibly sweeps past in a turn.
-			var near_k := 0.70 if spec.open_wheel else 1.0
-			var low_k := 0.72 if spec.open_wheel else 1.0
-			var want_back := spec.cam_chase_back * near_k + speed_norm * (0.9 if spec.open_wheel else 1.4) + clampf(physics.g_long, -3.5, 3.0) * -0.15
-			var want_up := spec.cam_chase_height * low_k + speed_norm * 0.12 - clampf(-physics.g_long, 0.0, 3.5) * 0.10
-			# Nose-dive: under braking the whole picture nods forward, so you feel the car lean on its front tyres.
-			brake_nod = lerpf(brake_nod, clampf(-physics.g_long, 0.0, 4.5) * float(physics.brake > 0.05), clampf(dt * 9.0, 0.0, 1.0))
-			# Shift sideways a touch on the outside of corners so you can see the apex.
-			var want_side := clampf(physics.g_lat * 0.1, -0.3, 0.3)
+			# Open-wheelers: close behind the car so it fills the picture, but high enough to see the
+			# road ahead, also under braking and over crests.
+			var near_k := 0.88 if spec.open_wheel else 1.0
+			var gl := clampf(physics.g_long, -4.5, 3.0)
+			var want_back := spec.cam_chase_back * near_k + speed_norm * (0.9 if spec.open_wheel else 1.4) + gl * 0.2
+			var want_up := spec.cam_chase_height + speed_norm * 0.12 + clampf(-gl, 0.0, 4.5) * 0.04
+			# G-force: the camera body is thrown to the outside of a corner and back under braking.
+			var want_side := clampf(physics.g_lat * 0.075, -0.4, 0.4)
 			_chase_back = lerpf(_chase_back, want_back, k)
 			_chase_up = lerpf(_chase_up, want_up, k)
 			_chase_side = lerpf(_chase_side, want_side, k)
-			var vib := speed_norm * speed_norm * 0.004
-			var pos := car_pos - fwd * _chase_back + right * (_chase_side + jolt_x) + Vector3(0, _chase_up + jolt_y, 0)
-			pos += Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * vib
-			var look := car_pos + fwd * _look_ahead + right * _chase_side * 0.4 + Vector3(0, 0.55, 0)
+			# The camera height follows the road smoothly instead of snapping with every road node.
+			if _cam_ground_y == INF:
+				_cam_ground_y = car_pos.y
+			_cam_ground_y = lerpf(_cam_ground_y, car_pos.y, clampf(dt * 10.0, 0.0, 1.0))
+			# Slope of the road ahead, so a climb or a crest keeps the road in the picture.
+			var rn := physics.road_normal
+			var slope := clampf(-(rn.x * fwd.x + rn.z * fwd.z) / maxf(rn.y, 0.3), -0.35, 0.35)
+			_cam_slope = lerpf(_cam_slope, slope, clampf(dt * 3.0, 0.0, 1.0))
+			# Air buffeting and kerb / rough-ground rumble: smooth sine mixes, so nothing flickers.
+			var buffet := speed_norm * speed_norm * 0.012 + clampf(-physics.g_long, 0.0, 4.5) * 0.0025 * speed_norm
+			var rough := 0.0
+			if physics.off_road:
+				rough = 0.05
+			elif physics.on_shoulder:
+				rough = 0.02
+			rough *= clampf(speed_kmh / 120.0, 0.0, 1.0)
+			var shake_x := (sin(time * 37.0) * 0.6 + sin(time * 23.0 + 1.3) * 0.4) * (buffet * 0.6 + rough * 0.7)
+			var shake_y := (sin(time * 41.0 + 0.7) * 0.5 + sin(time * 27.0) * 0.5) * (buffet + rough)
+			var pos := Vector3(car_pos.x, _cam_ground_y, car_pos.z) - fwd * _chase_back \
+				+ right * (_chase_side + jolt_x + shake_x) + Vector3(0, _chase_up + jolt_y + shake_y, 0)
+			brake_nod = lerpf(brake_nod, clampf(-gl, 0.0, 4.5), clampf(dt * 8.0, 0.0, 1.0))
+			var look_y := _cam_ground_y + 1.1 - brake_nod * 0.10 + _cam_slope * _look_ahead * 0.8
+			var look := Vector3(car_pos.x, look_y, car_pos.z) + fwd * _look_ahead + right * _chase_side * 0.4
 			camera.global_position = pos
 			camera.look_at(look, up)
-			smooth_fov = lerpf(smooth_fov, 62.0 + speed_norm * 16.0 + clampf(physics.g_long, -2.5, 2.0) * 1.4, clampf(dt * 6.0, 0.0, 1.0))
+			# Lean into the corner a little with the lateral g, like a head tilting under load.
+			cam_roll = lerpf(cam_roll, clampf(-physics.g_lat * 0.004, -0.025, 0.025), clampf(dt * 5.0, 0.0, 1.0))
+			camera.rotate_object_local(Vector3.FORWARD, cam_roll)
+			var base_fov := 56.0 if spec.open_wheel else 62.0
+			smooth_fov = lerpf(smooth_fov, base_fov + speed_norm * 14.0 + clampf(physics.g_long, -2.5, 2.0) * 1.2, clampf(dt * 6.0, 0.0, 1.0))
 		else:
-			orbit_angle += dt * orbit_speed
+			if orbit_center != INF:
+				orbit_angle = wrapf(orbit_center - _cam_yaw + sin(time * 0.35) * 0.95, -PI, PI)
+			else:
+				orbit_angle += dt * orbit_speed
 			var radius := orbit_radius if orbit_radius > 0.0 else spec.cam_chase_back + 1.4
 			var pos := car_pos + Vector3(
 				sin(orbit_angle + _cam_yaw) * radius,

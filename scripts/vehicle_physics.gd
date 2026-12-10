@@ -57,6 +57,8 @@ var limiter_timer: float = 0.0
 var limiter_cut: bool = false
 
 # Visual / telemetry state
+## Front-wheel lock available at the current speed (radians); a driver aid can scale its steering by it.
+var steer_lock: float = 0.5
 var pitch: float = 0.0
 var roll: float = 0.0
 var heave: float = 0.0
@@ -96,17 +98,29 @@ var _scrape_t: float = 0.0
 var _hit_cd: float = 0.0
 
 
+## Extra yaw damping on top of the tyres' own, for the open-wheel dynamic model.
+const OPEN_YAW_DAMP := 0.35
+const OPEN_LOCK_SLIP := 0.105
+## Mechanical grip of the open-wheel tyres relative to the car spec (the specs were tuned for the old model).
+const OPEN_GRIP_SCALE_F := 1.42
+const OPEN_GRIP_SCALE_R := 1.6
+
+
 func _init(p_spec: CarSpec) -> void:
 	spec = p_spec
 	_make_tyres()
 	reset(Vector3.ZERO, 0.0)
 
 
-## Overall damage, 0 (pristine) .. 1 (destroyed).
+## Overall damage, 0 (pristine) .. 1 (destroyed: the car cannot continue and retires).
+## The wings are not structural (a car runs without them, just slower), the two sides carry the
+## suspension: losing a corner is what ends a race. 1.0 is a destroyed corner or a car that has lost
+## both wings and a good part of both sides.
 func damage_total() -> float:
-	var worst := maxf(maxf(damage_front, damage_rear), maxf(damage_left, damage_right))
-	var avg := (damage_front + damage_rear + damage_left + damage_right) * 0.25
-	return clampf(worst * 0.6 + avg * 1.6, 0.0, 1.0)
+	var side_worst := maxf(damage_left, damage_right)
+	var side_best := minf(damage_left, damage_right)
+	var wings := (damage_front + damage_rear) * 0.5
+	return clampf(side_worst * 0.86 + side_best * 0.2 + wings * 0.22, 0.0, 1.0)
 
 
 func repair() -> void:
@@ -274,11 +288,14 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	# 0 km/h -> ~27-29 deg; open-wheelers stay crisp at medium speed and planted at 250+ km/h.
 	var max_steer: float
 	if spec.open_wheel:
-		var exp := 1.44 + maxf(0.0, abs_speed - 45.0) * 0.0055
-		max_steer = clampf(0.51 / (1.0 + pow(abs_speed / 20.5, exp)), 0.042, 0.51)
+		# Lock that just reaches the tyres' peak slip angle: the slip needed (OPEN_LOCK_SLIP) plus the
+		# kinematic angle for a ~4.5 g turn at this speed. More than that only makes the nose push.
+		var g_est := 2.8 + 0.04 * abs_speed
+		max_steer = clampf(OPEN_LOCK_SLIP + spec.wheelbase * g_est * 9.81 / maxf(abs_speed * abs_speed, 36.0), 0.05, 0.42)
 	else:
 		max_steer = clampf(0.51 / (1.0 + pow(abs_speed / 20.5, 1.48)), 0.044, 0.51)
 
+	steer_lock = max_steer
 	# Counter-steer stability assist in SPORT / ON.
 	var slip_angle_body := 0.0
 	if abs_speed > 8.0:
@@ -288,7 +305,7 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		counter_assist_gain = 0.52 if spec.open_wheel else 0.42
 	elif tc_mode == 1:
 		counter_assist_gain = 0.30 if spec.open_wheel else 0.24
-	var counter_steer := clampf(slip_angle_body * counter_assist_gain, -0.18, 0.18)
+	var counter_steer := clampf(slip_angle_body * counter_assist_gain * (-1.0 if spec.open_wheel else 1.0), -0.18, 0.18)
 
 	# A knocked corner drags the car toward the damaged side.
 	var pull := (damage_left - damage_right) * 0.05 * clampf(abs_speed / 30.0, 0.0, 1.0)
@@ -406,6 +423,9 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	if tyres != null:
 		gf *= tyres.grip_front()
 		gr *= tyres.grip_rear()
+	if spec.open_wheel:
+		gf *= OPEN_GRIP_SCALE_F
+		gr *= OPEN_GRIP_SCALE_R
 
 	# Active aero (2026-style rules): X mode on a flat-out straight, Z mode everywhere else.
 	var want_x := 0.0
@@ -436,20 +456,41 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 			if spec.boost_mult > 1.0 and randf() < 0.35:
 				flame.emit(0.85)
 
+	if damage_enabled:
+		# A hurt car is slower: broken floor and wings, a bent corner dragging, a damaged power unit.
+		drive_force *= 1.0 - 0.45 * smoothstep(0.45, 1.0, damage_total())
+
 	# Traction control (OFF / SPORT / ON)
 	var drive_grip_limit: float
 	if spec.drive_type == "AWD":
 		drive_grip_limit = total_normal_n * gr * surface_grip
 	else:
 		drive_grip_limit = rear_normal_n * gr * surface_grip
+	if spec.open_wheel and tc_mode > 0:
+		# The driver aid leaves the rear tyres some grip for cornering: the more lateral g the car is
+		# carrying, the less drive force it lets through (the friction circle), so exiting a corner on
+		# full throttle does not snap the tail round.
+		# The rear axle carries (lf/L) of the cornering force; whatever grip that leaves is all the drive can use.
+		var rear_lat_n: float = absf(g_lat) * 9.81 * spec.mass * (0.5 + 0.48 - spec.front_weight)
+		var rear_cap_n := maxf(rear_normal_n * gr * surface_grip, 1.0)
+		var rear_lat_util := clampf(rear_lat_n / rear_cap_n * 1.15, 0.0, 0.97)
+		drive_grip_limit *= sqrt(1.0 - rear_lat_util * rear_lat_util) * (1.0 - 0.1 * rear_lat_util)
+	if spec.open_wheel and tc_mode > 0 and drive_force < 0.0:
+		# Engine-braking map / slipper clutch: lifting off must not lock the driven rear axle and swing the tail.
+		drive_force = maxf(drive_force, -0.25 * drive_grip_limit)
 	var wheel_spin_slip := 0.0
 	if absf(drive_force) > drive_grip_limit:
 		var excess := (absf(drive_force) - drive_grip_limit) / drive_grip_limit
 		if tc_mode == 2:
 			drive_force = signf(drive_force) * drive_grip_limit * 0.98
 		elif tc_mode == 1:
-			drive_force = signf(drive_force) * drive_grip_limit * (1.0 + minf(excess, 0.25) * 0.32)
-			wheel_spin_slip = excess * 0.42
+			if spec.open_wheel:
+				# SPORT: the aid still cuts the power to the grip limit, just a touch more loosely than ON.
+				drive_force = signf(drive_force) * drive_grip_limit * 1.03
+				wheel_spin_slip = excess * 0.12
+			else:
+				drive_force = signf(drive_force) * drive_grip_limit * (1.0 + minf(excess, 0.25) * 0.32)
+				wheel_spin_slip = excess * 0.42
 		else:
 			drive_force = signf(drive_force) * drive_grip_limit * 0.95
 			wheel_spin_slip = excess * 0.92
@@ -463,10 +504,15 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	# keeps the brakes right at the limit; when turning in under braking it eases longitudinal
 	# demand slightly so the front tyres keep crisp corner-entry bite. With TC OFF you modulate it yourself.
 	var lock_f := 0.0
+	# Brake-by-wire: with the driver aid on, the bias slides forward while the car is steering, so the rear
+	# axle keeps its grip for cornering instead of snapping the tail round under trail braking.
+	var brake_bias: float = spec.brake_bias
+	if spec.open_wheel and tc_mode > 0:
+		brake_bias = lerpf(brake_bias, 0.86, clampf(maxf(absf(steer_in) * 1.6, absf(g_lat) * 0.5), 0.0, 1.0))
 	if tyres != null and brake_force_n != 0.0:
 		var f_lim: float = front_normal_n * gf * surface_grip
 		var r_lim: float = rear_normal_n * gr * surface_grip
-		var usable := minf(f_lim / spec.brake_bias, r_lim / (1.0 - spec.brake_bias))
+		var usable := minf(f_lim / brake_bias, r_lim / (1.0 - brake_bias))
 		if tc_mode > 0 and absf(steer_in) > 0.05 and abs_speed > 8.0:
 			usable *= lerpf(1.0, 0.80, clampf(absf(steer_in), 0.0, 1.0))
 		var demand := absf(brake_force_n)
@@ -493,14 +539,17 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	var lr: float = spec.wheelbase - lf
 	var min_v := maxf(absf(v_long), 3.0)
 
-	var alpha_f := atan2(v_lat + yaw_rate * lf, min_v) - steer_angle * (1.0 if v_long >= -0.2 else -1.0)
-	var alpha_r := atan2(v_lat - yaw_rate * lr, min_v)
+	# The open-wheelers use a proper dynamic bicycle model (see the integration below), which works in the
+	# SAE frame (y to the left, yaw to the left). The road cars keep the original port's conventions.
+	var vy := -v_lat if spec.open_wheel else v_lat
+	var alpha_f := atan2(vy + yaw_rate * lf, min_v) - steer_angle * (1.0 if v_long >= -0.2 else -1.0)
+	var alpha_r := atan2(vy - yaw_rate * lr, min_v)
 
 	var ref_axle_n := static_n * 0.5
 
 	# Combined-slip utilisation per axle (trail braking, power oversteer)
-	var front_long_force := brake_force_n * spec.brake_bias + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
-	var rear_long_force := brake_force_n * (1.0 - spec.brake_bias) + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
+	var front_long_force := brake_force_n * brake_bias + (drive_force * 0.4 if spec.drive_type == "AWD" else 0.0)
+	var rear_long_force := brake_force_n * (1.0 - brake_bias) + handbrake_force_n + (drive_force * 0.6 if spec.drive_type == "AWD" else drive_force)
 	var front_long_util := absf(front_long_force) / maxf(front_normal_n * gf * surface_grip, 1.0)
 	var rear_long_util := absf(rear_long_force) / maxf(rear_normal_n * gr * surface_grip, 1.0)
 	if spec.open_wheel and tc_mode > 0 and brake_force_n != 0.0 and absf(steer_in) > 0.05 and abs_speed > 8.0:
@@ -510,12 +559,12 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	var rear_grip_eff := gr
 	if handbrake > 0.2:
 		rear_grip_eff *= 0.34
-	elif spec.drive_type == "RWD" and wheel_spin_slip > 0.18:
+	elif spec.drive_type == "RWD" and wheel_spin_slip > 0.18 and not (spec.open_wheel and tc_mode > 0):
 		rear_grip_eff *= clampf(1.0 - wheel_spin_slip * 0.34, 0.58, 1.0)
 
-	var stiff_f := 9.2 if spec.open_wheel else 6.8
-	var stiff_r := 10.6 if spec.open_wheel else 7.2
-	var shape := 1.28 if spec.open_wheel else 1.36
+	var stiff_f := 13.0 if spec.open_wheel else 6.8
+	var stiff_r := 14.5 if spec.open_wheel else 7.2
+	var shape := 1.45 if spec.open_wheel else 1.36
 	var lat_force_f := _pacejka(alpha_f, gf, front_normal_n, stiff_f, front_long_util, surface_grip, ref_axle_n, shape)
 	var lat_force_r := _pacejka(alpha_r, rear_grip_eff, rear_normal_n, stiff_r, rear_long_util, surface_grip, ref_axle_n, shape)
 
@@ -531,15 +580,40 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 		stab_gain = 0.42 if spec.open_wheel else 0.36
 	var speed_yaw_stabilizer := 1.0 + high_speed_norm * 1.45
 	var yaw_damp: float = -yaw_rate * spec.mass * 3.1 * (0.45 + stab_gain) * speed_yaw_stabilizer
+	if spec.open_wheel:
+		yaw_damp *= OPEN_YAW_DAMP     # the tyres already damp the rotation through their slip angles
 
 	var accel_long: float = total_long_force / spec.mass
 	var accel_lat: float = (lat_force_f * cos(steer_angle) + lat_force_r + bank_gravity_lat) / spec.mass
+	if spec.open_wheel:
+		accel_lat = (lat_force_f * cos(steer_angle) + lat_force_r - bank_gravity_lat) / spec.mass   # left-positive
 	var iz: float = spec.mass * 1.56 * pow(spec.wheelbase / 2.72, 2.0)
 	var yaw_accel: float = (lat_force_f * lf * cos(steer_angle) - lat_force_r * lr + yaw_damp) / iz
+	if spec.open_wheel and tc_mode > 0 and abs_speed > 4.0:
+		# Stability control: the tyres can only turn the path at (grip / speed) rad/s. If the nose swings faster than
+		# that the tail is stepping out, so the aid brakes the rotation (the brake-based ESC of a real car).
+		var cap_a: float = (front_normal_n * gf + rear_normal_n * gr) * surface_grip / spec.mass * 0.85
+		var yaw_lim := cap_a / maxf(abs_speed, 6.0)
+		var yaw_over := absf(yaw_rate) - yaw_lim
+		if yaw_over > 0.0:
+			yaw_accel -= signf(yaw_rate) * yaw_over * (22.0 if tc_mode == 2 else 14.0)
 
-	v_long += accel_long * dt
-	v_lat += accel_lat * dt
-	yaw_rate += yaw_accel * dt
+	if spec.open_wheel:
+		# Body-frame equations of motion: the velocity does not turn with the nose for free. Only the
+		# tyres' side force bends the path (du/dt = Fx/m + r*vy, dvy/dt = Fy/m - r*u), so grip is
+		# what limits cornering: push (understeer) when the front lets go, snap when the rear does.
+		var u0 := v_long
+		var vy0 := -v_lat
+		v_long += (accel_long + yaw_rate * vy0) * dt
+		vy0 += (accel_lat - yaw_rate * u0) * dt
+		if abs_speed < 9.0:
+			vy0 *= exp(-(1.0 - abs_speed / 9.0) * 7.0 * dt)       # the slip-angle model is not valid near standstill
+		v_lat = -vy0
+		yaw_rate += yaw_accel * dt
+	else:
+		v_long += accel_long * dt
+		v_lat += accel_lat * dt
+		yaw_rate += yaw_accel * dt
 
 	# Subtle lateral damping at speed when steering is straight and not handbraking
 	if tc_mode > 0 and absf(steer_in) < 0.05 and handbrake < 0.1 and abs_speed > 25.0:
@@ -682,6 +756,8 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 
 	g_long = lerpf(g_long, clampf(accel_long / 9.81, -6.0, 6.0), clampf(dt * 12.0, 0.0, 1.0))
 	var raw_g_lat := (accel_lat + speed * yaw_rate) / 9.81
+	if spec.open_wheel:
+		raw_g_lat = accel_lat / 9.81      # the tyres' side force is the lateral acceleration
 	if wall_contact:
 		raw_g_lat *= 0.45
 	g_lat = lerpf(g_lat, clampf(raw_g_lat, -6.0, 6.0), clampf(dt * 12.0, 0.0, 1.0))
@@ -694,6 +770,9 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 	elif on_shoulder:
 		ripple_amp = 0.005
 	var road_ripple := ripple_amp * (0.65 * sin(distance_meters * 0.45) + 0.35 * sin(distance_meters * 0.95)) * clampf(abs_speed / 25.0, 0.0, 1.0)
+	# Kerbs and rough ground buzz the car at a rate that follows its speed (a higher note when faster).
+	if on_shoulder or off_road:
+		road_ripple += (0.007 if on_shoulder else 0.016) * sin(distance_meters * 1.9) * clampf(abs_speed / 40.0, 0.0, 1.0)
 
 	pitch = lerpf(pitch, target_pitch, clampf(dt * 14.0, 0.0, 1.0))
 	roll = lerpf(roll, target_roll, clampf(dt * 10.0, 0.0, 1.0))
@@ -793,7 +872,7 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 		var vt := v_pt.dot(t)
 		var rt := o.z * t.x - o.x * t.z
 		var inv_t := 1.0 / mass + rt * rt / iz
-		var mu := 0.26
+		var mu := 0.16
 		var jt := clampf(-vt / inv_t, -mu * j, mu * j)
 		vel += t * (jt / mass)
 		yaw_rate += (rt * jt / iz) * 0.35
@@ -802,7 +881,7 @@ func _wall_collision(dt: float, world, lf: float, lr: float, iz: float) -> void:
 		# Damage by where it hit: wing tips and rear wing take it directly, the rest the corner.
 		var closing := absf(vn)
 		var hit := pow(clampf(closing / 38.0, 0.0, 1.0), 1.25) * 0.5
-		hit += clampf(absf(vt) / 80.0, 0.0, 0.25) * dt * 0.6       # grinding along it wears things away
+		hit += clampf(absf(vt) / 80.0, 0.0, 0.25) * dt * 0.4       # grinding along it wears things away
 		var along := spots[worst].y
 		if not damage_enabled:
 			hit = 0.0

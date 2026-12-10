@@ -62,6 +62,7 @@ var _shot_path := ""
 var _shot_frames := 0
 var _cam_start := 0
 var _still := false
+var _dev_retired := false   # --retired: shoot the retired-car camera
 var _auto_seq := false
 var _shot_at_frame := 240
 var _orbit_angle := -1.0
@@ -119,6 +120,8 @@ func _ready() -> void:
 			_skip_start = false
 		elif arg == "--still":
 			_still = true
+		elif arg == "--retired":
+			_dev_retired = true
 		elif arg.begins_with("--at="):
 			_start_at = float(arg.substr(5))
 		elif arg == "--free":
@@ -430,6 +433,8 @@ func _place_car() -> void:
 	_hud.clear_messages()
 	_dmg_shown = 0.0
 	_cam_ctrl.initialized = false
+	if _dev_retired:
+		_retire_camera()
 
 
 func _on_race_state(state: int) -> void:
@@ -645,12 +650,14 @@ func _on_screen_changed(screen: int) -> void:
 			_cam_ctrl.orbit_height = 0.9
 			_cam_ctrl.orbit_radius = 7.4
 			_cam_ctrl.orbit_speed = 0.18
+			_cam_ctrl.orbit_center = INF
 			_cam_ctrl.view_shift = -0.35
 		GameMenus.Screen.SETUP:
 			# The car in the middle, between the two panels.
 			_cam_ctrl.orbit_height = 1.5
 			_cam_ctrl.orbit_radius = 9.0
 			_cam_ctrl.orbit_speed = 0.3
+			_cam_ctrl.orbit_center = INF
 			_cam_ctrl.view_shift = 0.0
 
 
@@ -664,6 +671,7 @@ func _on_start_pressed() -> void:
 	_cam_ctrl.mode_idx = 0
 	_cam_ctrl.orbit_radius = -1.0
 	_cam_ctrl.orbit_height = 1.5
+	_cam_ctrl.orbit_center = INF
 	_cam_ctrl.view_shift = 0.0
 	_cam_ctrl.initialized = false
 	_place_car()
@@ -792,7 +800,7 @@ func _quit_game() -> void:
 
 func _on_lap_completed(time: float, is_best: bool) -> void:
 	var valid := _lap.last_valid
-	_rules.on_lap(time, valid, _physics)
+	_rules.on_lap(time, valid, _physics, _lap.last_sectors)
 	if not valid:
 		_hud.message("LAP %d  %s  DELETED" % [_lap.lap - 1, LapTimer.fmt(time)], RaceRules.Severity.WARNING)
 	elif is_best:
@@ -831,9 +839,13 @@ func _on_session_finished(result: Dictionary) -> void:
 ## A retired car stays where it stopped and the camera circles it slowly until the results appear.
 func _retire_camera() -> void:
 	_cam_ctrl.mode_idx = CameraController.MODES.find("Orbit")
-	_cam_ctrl.orbit_height = 1.7
-	_cam_ctrl.orbit_radius = 7.0
+	_cam_ctrl.orbit_height = 2.6
+	_cam_ctrl.orbit_radius = 7.5
 	_cam_ctrl.orbit_speed = 0.35
+	# Stay on the track side of the wreck: a car stopped against a barrier is hidden from the other side.
+	var proj: RoadProjection = _world.project_onto_road(_physics.pos.x, _physics.pos.z, _physics.current_node_idx)
+	var to_road := -proj.right * signf(proj.lat_offset) if absf(proj.lat_offset) > 0.5 else Vector3.ZERO
+	_cam_ctrl.orbit_center = atan2(to_road.x, to_road.z) if to_road != Vector3.ZERO else INF
 	_cam_ctrl.view_shift = 0.0
 	_cam_ctrl.initialized = false
 	_sync_driver_visibility()
@@ -855,7 +867,7 @@ func _show_results() -> void:
 func _debug_results(dnf: bool) -> void:
 	var laps: Array[Dictionary] = []
 	for t: float in [96.412, 94.871, 118.2, 93.905, 94.33]:
-		laps.append({"time": t, "valid": t < 100.0})
+		laps.append({"time": t, "valid": t < 100.0, "sectors": [t * 0.31, t * 0.4, t * 0.29]})
 	var pens: Array[Dictionary] = [{"seconds": 5.0, "reason": "TRACK LIMITS: THIRD WARNING", "lap": 2}]
 	var compounds: Array[int] = [1, 2]
 	var result := {

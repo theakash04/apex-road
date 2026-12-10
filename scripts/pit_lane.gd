@@ -18,11 +18,11 @@ const ENTRY_START := -230.0     # the ramp starts to widen
 const ENTRY_END := -170.0       # fully open; the pit wall begins
 const EXIT_START := 230.0       # the pit wall ends; the ramp starts to narrow
 const EXIT_END := 290.0         # back to the track
-const WALL_IN := 8.4            # the pit wall's track-side face (lateral distance from the centre line)
-const WALL_OUT := 9.0           # its pit-side face
-const WALL_MID := 8.7
-const GARAGE_LAT := 17.6        # outer limit of the lane (the garage fronts are just beyond it)
-const FAST_LANE_LAT := 13.6     # the painted line between the fast lane (track side) and the work lane
+const WALL_IN := 9.0            # the pit wall's track-side face (lateral distance from the centre line)
+const WALL_OUT := 9.6           # its pit-side face
+const WALL_MID := 9.3
+const GARAGE_LAT := 18.2        # outer limit of the lane (the garage fronts are just beyond it)
+const FAST_LANE_LAT := 14.2     # the painted line between the fast lane (track side) and the work lane
 const SPEED_LIMIT_KMH := 80.0
 const SPEED_TOLERANCE_KMH := 3.0
 ## How far past the track edge a car counts as "in the pit lane" for the speed limit.
@@ -30,8 +30,8 @@ const LANE_MIN_LAT := CircuitWorld.ROAD_HALF + 0.9
 ## The player's pit box: in the work lane, this far after the line.
 const BOX_R := 60.0
 const BOX_LENGTH := 14.0
-const BOX_FROM := 13.9           # lateral distance range of the painted box (to the left)
-const BOX_TO := 17.1
+const BOX_FROM := 14.5           # lateral distance range of the painted box (to the left)
+const BOX_TO := 17.7
 
 
 static func rel(s: float, start_s: float, length: float) -> float:

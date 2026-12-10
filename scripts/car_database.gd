@@ -171,7 +171,7 @@ static func _ar26() -> CarSpec:
 	s.open_wheel = true
 	s.shift_light_start = 0.80
 	s.cam_cockpit = Vector3(0.0, 0.87, 0.06)
-	s.cam_tcam = Vector3(0.0, 1.13, 0.45)
+	s.cam_tcam = Vector3(0.0, 1.12, 0.12)
 	s.tcam_color = Color(1.0, 0.85, 0.1)
 	s.cam_bumper = Vector3(0.0, 0.36, -2.45)
 	s.cam_chase_back = 5.9
@@ -262,7 +262,7 @@ static func _ar23() -> CarSpec:
 	s.tyre_width_rear = 0.405
 	s.shift_light_start = 0.80
 	s.cam_cockpit = Vector3(0.0, 0.87, 0.06)
-	s.cam_tcam = Vector3(0.0, 1.15, 0.45)
+	s.cam_tcam = Vector3(0.0, 1.14, 0.12)
 	s.tcam_color = Color(0.04, 0.04, 0.05)
 	s.cam_bumper = Vector3(0.0, 0.44, -2.45)
 	s.cam_chase_back = 6.1
@@ -343,7 +343,7 @@ static func _ar10() -> CarSpec:
 	s.tyre_width_rear = 0.325
 	s.shift_light_start = 0.82
 	s.cam_cockpit = Vector3(0.0, 0.87, 0.06)
-	s.cam_tcam = Vector3(0.0, 1.13, 0.4)
+	s.cam_tcam = Vector3(0.0, 1.12, 0.12)
 	s.tcam_color = Color(0.78, 0.94, 0.0)
 	s.cam_bumper = Vector3(0.0, 0.4, -2.3)
 	s.cam_chase_back = 5.7
@@ -421,7 +421,7 @@ static func _ar04() -> CarSpec:
 	s.tyre_width_rear = 0.37
 	s.shift_light_start = 0.85
 	s.cam_cockpit = Vector3(0.0, 0.87, 0.06)
-	s.cam_tcam = Vector3(0.0, 1.13, 0.4)
+	s.cam_tcam = Vector3(0.0, 1.12, 0.12)
 	s.tcam_color = Color(1.0, 0.5, 0.05)
 	s.cam_bumper = Vector3(0.0, 0.4, -2.2)
 	s.cam_chase_back = 5.6

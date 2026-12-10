@@ -17,6 +17,7 @@ var lap: int = 0
 var lap_time: float = 0.0
 var last: float = -1.0
 var best: float = -1.0
+var best_lap_no: int = 0        # which lap set `best`
 ## False when the lap just finished was deleted (track limits); `last` is still shown.
 var last_valid: bool = true
 ## The current lap no longer counts for the best-lap record.
@@ -60,6 +61,7 @@ func reset_records() -> void:
 	reset()
 	last = -1.0
 	best = -1.0
+	best_lap_no = 0
 	last_valid = true
 	last_sectors = [-1.0, -1.0, -1.0]
 	best_sectors = [-1.0, -1.0, -1.0]
@@ -138,6 +140,7 @@ func _cross(length: float) -> void:
 		var is_best := last_valid and (best < 0.0 or last < best)
 		if is_best:
 			best = last
+			best_lap_no = lap
 			_best_profile = _cur_profile.duplicate()
 		lap_completed.emit(last, is_best)
 	running = true
@@ -147,6 +150,13 @@ func _cross(length: float) -> void:
 	has_delta = false
 	delta = 0.0
 	_begin_lap_data()
+
+
+## The best lap you could string together from your best sectors (-1 until all three are set).
+func ideal_lap() -> float:
+	if best_sectors[0] < 0.0 or best_sectors[1] < 0.0 or best_sectors[2] < 0.0:
+		return -1.0
+	return best_sectors[0] + best_sectors[1] + best_sectors[2]
 
 
 static func fmt(t: float) -> String:

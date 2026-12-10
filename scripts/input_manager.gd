@@ -115,6 +115,7 @@ func sample(dt: float = 1.0 / 120.0, speed_kmh: float = 0.0) -> Dictionary:
 	_filter.update(dt, steer, throttle, brake, speed_kmh)
 	if _is_analog(steer):
 		_filter.steer = steer
+		_filter.steer_raw = steer
 	if _is_analog(throttle):
 		_filter.throttle = throttle
 	if _is_analog(brake):

@@ -7,7 +7,7 @@ extends Node3D
 ## endless road that replaces it in stage 2:
 ##   ROAD_HALF, project_onto_road(x, z, idx), get_nearby_colliders(idx)
 
-const ROAD_HALF := 6.6
+const ROAD_HALF := 7.2
 const RAIL_OFFSET := ROAD_HALF + 0.65
 const SPAN := 1400.0          # length of the visible strip that follows the car
 const SNAP := 12.0            # strip snaps in multiples of this (keeps posts seamless)

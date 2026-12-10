@@ -33,8 +33,8 @@ const COMPOUNDS: Array[Dictionary] = [
 ]
 
 const START_TEMP := 85.0        # just off the tyre blankets
-const WEAR_BASE := 0.00057      # wear per second at a medium's average load (about 2,200 s of life)
-const HEAT_LAT := 13.0
+const WEAR_BASE := 0.0027       # wear per second at a medium's average load: a medium is spent in about 4.5 laps of 80 s
+const HEAT_LAT := 10.0
 const HEAT_LONG := 3.2
 const HEAT_SPIN := 12.0
 const HEAT_LOCK := 14.0
@@ -74,9 +74,9 @@ func corner_grip(i: int) -> float:
 	var k := 0.10 if d < 0.0 else 0.13    # overheating hurts a little more than being cold
 	var g_temp := 1.0 - k * minf(d * d, 3.0)
 	var w: float = wear[i]
-	var cliff := smoothstep(0.7, 1.0, w) * 0.22
-	var g_wear := 1.0 - 0.14 * w - cliff
-	return float(c.grip) * g_temp * g_wear
+	var cliff := smoothstep(0.6, 1.0, w) * 0.28
+	var g_wear := 1.0 - 0.2 * w - cliff
+	return float(c.grip) * maxf(g_temp * g_wear, 0.58)
 
 
 func grip_front() -> float:
@@ -85,6 +85,14 @@ func grip_front() -> float:
 
 func grip_rear() -> float:
 	return (corner_grip(2) + corner_grip(3)) * 0.5
+
+
+## Grip left as a percentage of a fresh tyre at its best temperature (HUD).
+func grip_percent() -> float:
+	var g := 0.0
+	for i in 4:
+		g += corner_grip(i)
+	return clampf(g / 4.0 / float(COMPOUNDS[compound].grip) * 100.0, 0.0, 100.0)
 
 
 ## Average tyre temperature, per corner, for the HUD.
@@ -135,12 +143,12 @@ func update(dt: float, speed: float, g_lat: float, u_lat_f: float, u_lat_r: floa
 			heat += HEAT_LOCK * lock
 		else:
 			heat += HEAT_SPIN * spin
-		var cool := (temp[i] - ambient) * (0.010 + 0.00018 * v)
+		var cool := (temp[i] - ambient) * (0.011 + 0.00045 * v)
 		temp[i] = clampf(temp[i] + (heat - cool) * dt, ambient, 190.0)
 
 		# Wear: more with load and slip, much more when overheated, extra when cold and sliding.
 		var work := 0.35 + 1.2 * ul * ul + 1.0 * ulong * ulong + 1.5 * (spin if not front else 0.0) + 2.0 * (lock if front else 0.0)
-		var hot := 1.0 + maxf(0.0, (temp[i] - (t_opt + 15.0)) / 20.0)
+		var hot := 1.0 + maxf(0.0, (temp[i] - (t_opt + 15.0)) / 35.0)
 		var grain := 1.0
 		if temp[i] < t_opt - 25.0 and (ul > 0.6 or ulong > 0.6):
 			grain = 1.4

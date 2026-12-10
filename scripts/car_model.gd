@@ -79,6 +79,7 @@ func _init(p_spec: CarSpec) -> void:
 		_build_wheels()
 	_add_contact_shadow()
 	_add_tyre_smoke()
+	_add_fill_light()
 
 
 var _blur_faces: Array[Node3D] = []            # open-wheel cars: spoke group per wheel (same order)
@@ -323,6 +324,21 @@ func _add_contact_shadow() -> void:
 	_shadow.upper_fade = 0.2
 	_shadow.lower_fade = 0.2
 	add_child(_shadow)
+
+
+## A soft, shadowless light that travels with the car: it lifts the bodywork and tyres out of the
+## shade of the walls and the car's own shadow, like the bounce light a real car gets off the track.
+func _add_fill_light() -> void:
+	var l := OmniLight3D.new()
+	l.name = "FillLight"
+	l.position = Vector3(0.0, 2.6, spec.wheelbase * 0.5 + 1.2)
+	l.omni_range = 7.5
+	l.omni_attenuation = 1.3
+	l.light_energy = 0.9
+	l.light_color = Color(1.0, 0.96, 0.9)
+	l.light_specular = 0.6
+	l.shadow_enabled = false
+	add_child(l)
 
 
 func _add_tyre_smoke() -> void:

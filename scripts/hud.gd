@@ -59,6 +59,11 @@ var _flash: float = 0.0
 var _tyres: TyreModel
 var _lock: float = 0.0
 var _map_pts: PackedVector2Array = PackedVector2Array()
+## The lap in three sectors (arc length thirds from the line), the sector boundaries and the line.
+var _map_secs: Array[PackedVector2Array] = []
+var _map_marks: Array[Vector2] = []
+var _map_mark_dirs: Array[Vector2] = []
+const MAP_SIZE := 206.0
 var _map_start: PackedVector2Array = PackedVector2Array()
 var _map_scale: float = 1.0
 var _map_offset: Vector2 = Vector2.ZERO
@@ -88,20 +93,32 @@ func set_car(spec: CarSpec) -> void:
 	_rpm_redline = spec.redline
 
 
-## Give the HUD the circuit outline for the minimap (north is up).
+## Give the HUD the circuit outline for the minimap (north is up), cut into the three timing sectors.
 func set_track(data: TrackData, start_s: float) -> void:
-	const MAP := 190.0
 	var b := data.bounds
-	_map_scale = MAP / maxf(b.size.x, b.size.y)
-	_map_offset = -b.position * _map_scale + (Vector2(MAP, MAP) - b.size * _map_scale) * 0.5
+	_map_scale = MAP_SIZE / maxf(b.size.x, b.size.y)
+	_map_offset = -b.position * _map_scale + (Vector2(MAP_SIZE, MAP_SIZE) - b.size * _map_scale) * 0.5
 	_map_pts.clear()
-	for i in range(0, data.count, 2):
-		_map_pts.append(data.pos_at(i) * _map_scale + _map_offset)
-	_map_pts.append(_map_pts[0])
-	var smp := data.sample(start_s)
-	var q: Vector2 = smp.pos * _map_scale + _map_offset
-	var t := Vector2(-sin(smp.yaw as float), -cos(smp.yaw as float))
-	_map_start = PackedVector2Array([q - t.orthogonal() * 5.0, q + t.orthogonal() * 5.0])
+	_map_secs.clear()
+	_map_marks.clear()
+	_map_mark_dirs.clear()
+	const N := 180
+	for k in LapTimer.SECTORS:
+		var seg := PackedVector2Array()
+		var steps := N / LapTimer.SECTORS
+		for q in steps + 1:
+			var f := (float(k) + float(q) / float(steps)) / float(LapTimer.SECTORS)
+			var smp := data.sample(start_s + data.length * f)
+			seg.append((smp.pos as Vector2) * _map_scale + _map_offset)
+		_map_secs.append(seg)
+		_map_pts.append_array(seg)
+		var m := data.sample(start_s + data.length * float(k) / float(LapTimer.SECTORS))
+		_map_marks.append((m.pos as Vector2) * _map_scale + _map_offset)
+		_map_mark_dirs.append(Vector2(-sin(m.yaw as float), -cos(m.yaw as float)))
+	var smp0 := data.sample(start_s)
+	var q0: Vector2 = smp0.pos * _map_scale + _map_offset
+	var t := Vector2(-sin(smp0.yaw as float), -cos(smp0.yaw as float))
+	_map_start = PackedVector2Array([q0 - t.orthogonal() * 6.0, q0 + t.orthogonal() * 6.0])
 
 
 func update_lap(timer: LapTimer) -> void:
@@ -224,10 +241,10 @@ func _draw_all() -> void:
 		_draw_visor(size)
 	_draw_driver_plate(Vector2(18, 14))
 	_draw_lap_panel(Vector2(18, 82))
-	_draw_status_panel(Vector2(18, size.y - 206.0))
-	_draw_gmeter(Vector2(374.0, size.y - 112.0))
-	_draw_minimap(Vector2(size.x - 226.0, 14.0))
-	_draw_race_chips(Vector2(size.x - 226.0, 232.0))
+	_draw_status_panel(Vector2(18, size.y - 236.0))
+	_draw_gmeter(Vector2(492.0, size.y - 124.0))
+	var below := _draw_minimap(Vector2(size.x - 262.0, 14.0))
+	_draw_race_chips(Vector2(size.x - 262.0, below + 8.0))
 	_draw_cluster(Vector2(size.x - 436.0, size.y - 218.0))
 	_draw_shift_lights(Vector2(size.x * 0.5, size.y - 52.0))
 	var y := 14.0
@@ -352,32 +369,123 @@ func _current_sector() -> int:
 
 # ---------------------------------------------------------------- top right
 
-func _draw_minimap(o: Vector2) -> void:
-	if _map_pts.size() < 2:
-		return
-	_panel(Rect2(o - Vector2(4, 0), Vector2(216, 216)), UiStyle.EDGE, Color(0, 0, 0, 0), 12)
-	var base := o + Vector2(6, 12)
-	var line := PackedVector2Array()
-	for pt in _map_pts:
-		line.append(base + pt)
-	_canvas.draw_polyline(line, Color(0, 0, 0, 0.5), 7.0, true)
-	_canvas.draw_polyline(line, Color(1, 1, 1, 0.8), 3.0, true)
+## Circuit map cut into the three sectors, then the timing board: sector times, the fastest lap and
+## the ideal lap. Sector colours are the broadcast ones: purple = your best yet, yellow = slower,
+## grey = not driven yet. Returns the y below the panel.
+func _draw_minimap(o: Vector2) -> float:
+	if _map_secs.is_empty():
+		return o.y
+	var w := 248.0
+	var timing_h := 150.0 if _lap != null else 0.0
+	var h := MAP_SIZE + 30.0 + timing_h
+	_panel(Rect2(o - Vector2(4, 0), Vector2(w + 8.0, h)), UiStyle.EDGE, Color(0, 0, 0, 0), 12)
+	var base := o + Vector2((w - MAP_SIZE) * 0.5, 22.0)
+	_txt("CIRCUIT", o + Vector2(10, 17), 13, UiStyle.DIM, UiStyle.text())
+	var running := _lap != null and _lap.running
+	var cur := _current_sector()
+	# Black casing first, then each sector in its colour.
+	for k in _map_secs.size():
+		var line := PackedVector2Array()
+		for pt in _map_secs[k]:
+			line.append(base + pt)
+		_canvas.draw_polyline(line, Color(0, 0, 0, 0.6), 9.0, true)
+	for k in _map_secs.size():
+		var line := PackedVector2Array()
+		for pt in _map_secs[k]:
+			line.append(base + pt)
+		var col := _sector_color(k)
+		var wd := 5.0 if (running and k == cur) else 3.4
+		_canvas.draw_polyline(line, col, wd, true)
+	# Sector boundaries with their numbers, and the start/finish line.
+	for k in _map_marks.size():
+		var p := base + _map_marks[k]
+		var nrm := _map_mark_dirs[k].orthogonal()
+		_canvas.draw_line(p - nrm * 7.0, p + nrm * 7.0, Color.WHITE, 2.0)
+		var lab_at := p - nrm * 17.0 - Vector2(4, -5)
+		_txt("S%d" % (k + 1), lab_at, 12, UiStyle.INK, UiStyle.bold())
 	_canvas.draw_line(base + _map_start[0], base + _map_start[1], ACCENT, 3.5)
-	if rules != null:
-		pass
-	_canvas.draw_circle(base + _car_pos, 7.0, Color(0, 0, 0, 0.6))
+	_canvas.draw_circle(base + _car_pos, 7.5, Color(0, 0, 0, 0.7))
 	_canvas.draw_circle(base + _car_pos, 5.0, AMBER)
+	if _lap == null:
+		return o.y + h
+	# ---- the timing board
+	var ty := o.y + MAP_SIZE + 34.0
+	_canvas.draw_line(Vector2(o.x + 6, ty - 6), Vector2(o.x + w - 6, ty - 6), Color(1, 1, 1, 0.1), 1.0)
+	_txt("SECTOR", Vector2(o.x + 34, ty + 8), 11, UiStyle.DIM, UiStyle.text())
+	_txt("THIS LAP", Vector2(o.x + 150, ty + 8), 11, UiStyle.DIM, UiStyle.text(), HORIZONTAL_ALIGNMENT_RIGHT)
+	_txt("BEST", Vector2(o.x + w - 10, ty + 8), 11, UiStyle.DIM, UiStyle.text(), HORIZONTAL_ALIGNMENT_RIGHT)
+	for k in 3:
+		var ry := ty + 14.0 + float(k) * 24.0
+		var shown := _lap.sectors[k]
+		if shown < 0.0 and not running:
+			shown = _lap.last_sectors[k]
+		var col := _sector_color(k, true)
+		_canvas.draw_rect(Rect2(o.x + 8, ry + 2, 5, 18), col)
+		_txt("S%d" % (k + 1), Vector2(o.x + 20, ry + 17), 16, UiStyle.INK, UiStyle.bold())
+		var is_cur := running and k == cur
+		if is_cur:
+			_canvas.draw_rect(Rect2(o.x + 6, ry, w - 12, 22), Color(1, 1, 1, 0.07))
+		var live := ""
+		if shown >= 0.0:
+			live = "%.3f" % shown
+		elif is_cur:
+			live = "%.1f" % (_lap.lap_time - _sector_time_so_far())
+		else:
+			live = "-"
+		_txt(live, Vector2(o.x + 150, ry + 17), 16, Color.WHITE if shown >= 0.0 else UiStyle.DIM, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT)
+		var bs := _lap.best_sectors[k]
+		_txt("-" if bs < 0.0 else "%.3f" % bs, Vector2(o.x + w - 10, ry + 17), 16, UiStyle.PURPLE if bs >= 0.0 else UiStyle.DIM, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT)
+	var fy := ty + 14.0 + 3.0 * 24.0 + 4.0
+	_canvas.draw_line(Vector2(o.x + 6, fy - 2), Vector2(o.x + w - 6, fy - 2), Color(1, 1, 1, 0.1), 1.0)
+	_canvas.draw_circle(Vector2(o.x + 14, fy + 12), 6.0, UiStyle.PURPLE)
+	_txt("FASTEST LAP", Vector2(o.x + 26, fy + 16), 13, UiStyle.DIM, UiStyle.text())
+	var best_txt := LapTimer.fmt(_lap.best)
+	if _lap.best > 0.0 and _lap.best_lap_no > 0:
+		best_txt += "  L%d" % _lap.best_lap_no
+	_txt(best_txt, Vector2(o.x + w - 10, fy + 17), 17, UiStyle.PURPLE if _lap.best > 0.0 else UiStyle.DIM, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT)
+	_txt("IDEAL LAP", Vector2(o.x + 26, fy + 38), 13, UiStyle.DIM, UiStyle.text())
+	_txt(LapTimer.fmt(_lap.ideal_lap()), Vector2(o.x + w - 10, fy + 39), 17, UiStyle.INK if _lap.ideal_lap() > 0.0 else UiStyle.DIM, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT)
+	return o.y + h
+
+
+## Time spent in the sectors already finished this lap (so the running sector's own time can be shown).
+func _sector_time_so_far() -> float:
+	var t := 0.0
+	for k in 3:
+		if _lap.sectors[k] >= 0.0:
+			t += _lap.sectors[k]
+	return t
+
+
+## Colour of a sector on the map and the board: purple best, yellow slower, grey not driven yet.
+func _sector_color(k: int, bright: bool = false) -> Color:
+	if _lap == null:
+		return Color(1, 1, 1, 0.8)
+	var done_now := _lap.sectors[k] >= 0.0
+	var have := done_now or _lap.last_sectors[k] >= 0.0 or _lap.best_sectors[k] >= 0.0
+	if not have:
+		return Color(1, 1, 1, 0.55) if not bright else Color(1, 1, 1, 0.25)
+	var c := _lap.sector_colors[k]
+	var base := Color(1, 1, 1, 0.55)
+	if c == LapTimer.SectorColor.BEST:
+		base = UiStyle.PURPLE
+	elif c == LapTimer.SectorColor.SLOWER:
+		base = UiStyle.AMBER
+	# Sectors of the lap in progress that are not yet driven show last lap's colour, dimmed.
+	if _lap.running and not done_now:
+		base.a = 0.45
+	return base
 
 
 ## Penalty and warning chips under the map (race only), and the compound being run.
 func _draw_race_chips(o: Vector2) -> void:
 	if rules == null or rules.session != RaceRules.Session.RACE:
 		return
-	var r := Rect2(o - Vector2(4, 0), Vector2(216, 56))
+	var r := Rect2(o - Vector2(4, 0), Vector2(256, 56))
 	_panel(r)
 	_txt("TRACK LIMITS", o + Vector2(8, 20), 13, UiStyle.DIM, UiStyle.text())
 	for i in RaceRules.STRIKES_PER_PENALTY:
-		var c := o + Vector2(140.0 + float(i) * 22.0, 15.0)
+		var c := o + Vector2(160.0 + float(i) * 22.0, 15.0)
 		var lit := i < rules.warnings
 		_canvas.draw_circle(c, 7.0, UiStyle.AMBER if lit else Color(1, 1, 1, 0.12))
 	var pen := "PENALTIES  +%d s" % int(rules.penalty_seconds) if rules.penalty_seconds > 0.0 else "NO PENALTIES"
@@ -391,57 +499,112 @@ func _draw_race_chips(o: Vector2) -> void:
 # ---------------------------------------------------------------- bottom left
 
 func _draw_status_panel(o: Vector2) -> void:
-	var r := Rect2(o, Vector2(320, 188))
+	var r := Rect2(o, Vector2(404, 218))
 	_panel(r)
 	_txt("CAR STATUS", o + Vector2(16, 24), 14, UiStyle.DIM, UiStyle.text())
+	# The state of the car, as race control would call it.
+	var state := "OK"
+	var scol := UiStyle.GREEN
+	if _damage_total >= 0.99:
+		state = "WRECKED"
+		scol = UiStyle.ACCENT
+	elif rules != null and rules.damage_critical:
+		state = "BLACK-ORANGE FLAG: PIT"
+		scol = Color(1.0, 0.55, 0.1) if fmod(_flash, 0.8) < 0.5 else UiStyle.ACCENT
+	elif _damage_total > 0.35:
+		state = "DAMAGED"
+		scol = UiStyle.AMBER
+	elif _damage_total > 0.02:
+		state = "MINOR DAMAGE"
+		scol = UiStyle.AMBER
+	_txt("DAMAGE %d%%" % int(round(_damage_total * 100.0)), o + Vector2(388, 24), 16, _damage_color(_damage_total), UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT, 160.0)
+	_txt(state, o + Vector2(388, 206), 13, scol, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT, 200.0)
 	if _tyres != null:
-		_draw_tyres(o + Vector2(16, 34))
-	_draw_damage(o + Vector2(206, 34))
-	var pct := "%d%%" % int(round(_damage_total * 100.0))
-	_txt("DAMAGE " + pct, o + Vector2(306, 24), 16, _damage_color(_damage_total), UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT, 140.0)
+		_draw_tyres(o + Vector2(14, 34))
+	_draw_damage(o + Vector2(300, 34))
 
 
-## Four tyres seen from above: colour = temperature (blue cold, green in the window, red hot),
-## the bar beside each tyre = rubber left.
+## Four tyres, laid out like the car from above. Each shows its temperature (the cell colour: blue cold,
+## green in the window, red too hot), then a bar and a percentage for the rubber left. Under them the
+## total grip you have left compared with a new tyre: the number to watch as the tyres go off.
 func _draw_tyres(o: Vector2) -> void:
 	var comp_col := _tyres.compound_color()
 	_canvas.draw_circle(o + Vector2(11, 11), 11.0, comp_col)
 	_txt(_tyres.compound_letter(), o + Vector2(0, 17), 15, Color(0, 0, 0, 0.85), UiStyle.title(), HORIZONTAL_ALIGNMENT_CENTER, 22.0)
-	_txt(_tyres.compound_name(), o + Vector2(30, 17), 15, UiStyle.INK)
+	_txt(_tyres.compound_name(), o + Vector2(30, 17), 16, UiStyle.INK)
 	if _lock > 0.15 and fmod(_flash, 0.2) < 0.1:
-		_txt("LOCK-UP", o + Vector2(100, 17), 14, UiStyle.ACCENT)
+		_txt("LOCK-UP", o + Vector2(112, 17), 14, UiStyle.ACCENT)
 	for i in 4:
 		var col := i % 2
 		var row := i / 2
-		var x := o.x + 14.0 + col * 82.0
-		var y := o.y + 30.0 + row * 62.0
+		var x := o.x + float(col) * 138.0
+		var y := o.y + 30.0 + float(row) * 66.0
 		var st := _tyres.temp_state(i)
 		var c: Color
 		if st < 0.5:
 			c = Color(0.25, 0.5, 1.0).lerp(Color(0.2, 0.9, 0.35), st * 2.0)
 		else:
 			c = Color(0.2, 0.9, 0.35).lerp(Color(1.0, 0.2, 0.15), (st - 0.5) * 2.0)
-		_canvas.draw_rect(Rect2(x, y, 32, 54), Color(0, 0, 0, 0.5))
-		_canvas.draw_rect(Rect2(x + 2, y + 2, 28, 50), c)
+		var cell := Rect2(x, y, 130, 60)
+		_canvas.draw_style_box(UiStyle.box(Color(1, 1, 1, 0.05), Color(1, 1, 1, 0.08), 6), cell)
+		_canvas.draw_rect(Rect2(x, y + 4, 5, 52), c)                              # temperature stripe
+		_txt(["FL", "FR", "RL", "RR"][i], Vector2(x + 14, y + 16), 12, UiStyle.DIM, UiStyle.text())
+		_txt("%d°" % int(round(_tyres.temp_at(i))), Vector2(x + 124, y + 25), 24, c, UiStyle.title_semi(), HORIZONTAL_ALIGNMENT_RIGHT)
+		# Rubber left: a bar that goes green, yellow, red as the tyre wears out.
 		var left := 1.0 - _tyres.wear_at(i)
-		var bar_x := x + (-9.0 if col == 0 else 38.0)
-		_canvas.draw_rect(Rect2(bar_x, y, 5, 54), Color(0, 0, 0, 0.5))
-		var wc := Color(0.95, 0.95, 0.95, 0.9) if left > 0.3 else UiStyle.ACCENT
-		_canvas.draw_rect(Rect2(bar_x, y + 54.0 * (1.0 - left), 5, 54.0 * left), wc)
-		_txt("%d°" % int(round(_tyres.temp_at(i))), Vector2(x, y + 33), 14, Color(0, 0, 0, 0.9), UiStyle.bold(), HORIZONTAL_ALIGNMENT_CENTER, 32.0)
+		var bw := 74.0
+		var wcol := Color(0.3, 0.9, 0.45).lerp(Color(1.0, 0.75, 0.1), smoothstep(0.55, 0.3, left))
+		wcol = wcol.lerp(Color(1.0, 0.2, 0.15), smoothstep(0.3, 0.12, left))
+		_canvas.draw_rect(Rect2(x + 14, y + 36, bw, 9), Color(0, 0, 0, 0.55))
+		_canvas.draw_rect(Rect2(x + 14, y + 36, bw * left, 9), wcol)
+		_canvas.draw_rect(Rect2(x + 14 + bw * 0.3, y + 34, 1, 13), Color(1, 1, 1, 0.3))   # the cliff mark
+		_txt("%d%%" % int(round(left * 100.0)), Vector2(x + 124, y + 47), 15, UiStyle.INK if left > 0.3 else UiStyle.ACCENT, UiStyle.bold(), HORIZONTAL_ALIGNMENT_RIGHT)
+	var gp := _tyres.grip_percent()
+	var gcol := UiStyle.GREEN if gp > 88.0 else (UiStyle.AMBER if gp > 72.0 else UiStyle.ACCENT)
+	_txt("TYRE GRIP", o + Vector2(0, 176), 13, UiStyle.DIM, UiStyle.text())
+	_canvas.draw_rect(Rect2(o.x + 72, o.y + 166, 120, 8), Color(0, 0, 0, 0.55))
+	_canvas.draw_rect(Rect2(o.x + 72, o.y + 166, 120 * gp / 100.0, 8), gcol)
+	_txt("%d%%" % int(round(gp)), Vector2(o.x + 200, o.y + 176), 15, gcol, UiStyle.bold())
 
 
-## Top view of the car with the four damage zones: front wing, rear wing, left and right corners.
+## Top view of the car with the damage zones: front wing, rear wing, left and right sides (suspension),
+## and the four wheels in their temperature colour.
 func _draw_damage(o: Vector2) -> void:
-	var c := o + Vector2(50, 70)
-	var warn := _damage_total > 0.6 and fmod(_flash, 0.6) < 0.3
-	_canvas.draw_rect(Rect2(c.x - 8, c.y - 44, 16, 88), Color(1, 1, 1, 0.5))                      # body
-	_canvas.draw_rect(Rect2(c.x - 34, c.y - 56, 68, 8), _damage_color(_damage[0]))                 # front wing
-	_canvas.draw_rect(Rect2(c.x - 26, c.y + 48, 52, 8), _damage_color(_damage[1]))                 # rear wing
-	_canvas.draw_rect(Rect2(c.x - 32, c.y - 34, 18, 72), _damage_color(_damage[2]))                # left side
-	_canvas.draw_rect(Rect2(c.x + 14, c.y - 34, 18, 72), _damage_color(_damage[3]))                # right side
+	var c := o + Vector2(44, 84)
+	var warn := (_damage_total > 0.6 or (rules != null and rules.damage_critical)) and fmod(_flash, 0.6) < 0.3
+	var body := Color(0.62, 0.65, 0.72, 0.9)
+	var dark := Color(0.12, 0.13, 0.17, 0.95)
+	# Wheels.
+	for i in 4:
+		var front := i < 2
+		var left := i % 2 == 0
+		var wc := Vector2(-30.0 if left else 30.0, -44.0 if front else 34.0)
+		var sz := Vector2(13, 26) if front else Vector2(15, 30)
+		var rr := Rect2(c + wc - sz * 0.5, sz)
+		var tc := Color(0.35, 0.37, 0.42)
+		if _tyres != null:
+			var st := _tyres.temp_state(i)
+			tc = Color(0.25, 0.5, 1.0).lerp(Color(0.2, 0.9, 0.35), st * 2.0) if st < 0.5 else Color(0.2, 0.9, 0.35).lerp(Color(1.0, 0.2, 0.15), (st - 0.5) * 2.0)
+		_canvas.draw_rect(rr.grow(1.5), dark)
+		_canvas.draw_rect(rr, tc.darkened(0.15))
+	# Chassis and nose.
+	_canvas.draw_colored_polygon(PackedVector2Array([c + Vector2(-4, -66), c + Vector2(4, -66), c + Vector2(8, -42), c + Vector2(11, -8),
+		c + Vector2(14, 30), c + Vector2(9, 52), c + Vector2(-9, 52), c + Vector2(-14, 30), c + Vector2(-11, -8), c + Vector2(-8, -42)]), body)
+	_canvas.draw_circle(c + Vector2(0, -6), 6.0, dark)
+	# Sidepods carry the suspension damage.
+	_canvas.draw_colored_polygon(PackedVector2Array([c + Vector2(-25, -20), c + Vector2(-11, -24), c + Vector2(-13, 30), c + Vector2(-23, 30)]), _damage_color(_damage[2]))
+	_canvas.draw_colored_polygon(PackedVector2Array([c + Vector2(25, -20), c + Vector2(11, -24), c + Vector2(13, 30), c + Vector2(23, 30)]), _damage_color(_damage[3]))
+	# Wings.
+	_canvas.draw_rect(Rect2(c.x - 36, c.y - 74, 72, 9), _damage_color(_damage[0]))
+	_canvas.draw_rect(Rect2(c.x - 26, c.y + 54, 52, 9), _damage_color(_damage[1]))
 	if warn:
-		_canvas.draw_rect(Rect2(c.x - 40, c.y - 62, 80, 130), UiStyle.ACCENT, false, 2.0)
+		_canvas.draw_rect(Rect2(c.x - 46, c.y - 80, 92, 148), UiStyle.ACCENT, false, 2.0)
+	# Percentages of the zones that are actually hurt.
+	var labels: Array = [[_damage[0], Vector2(0, -80)], [_damage[1], Vector2(0, 76)], [_damage[2], Vector2(-52, 6)], [_damage[3], Vector2(52, 6)]]
+	for l in labels:
+		var dv: float = l[0]
+		if dv >= 0.05:
+			_txt("%d" % int(round(dv * 100.0)), c + (l[1] as Vector2) + Vector2(-14, 0), 12, _damage_color(dv), UiStyle.bold(), HORIZONTAL_ALIGNMENT_CENTER, 28.0)
 
 
 func _damage_color(d: float) -> Color:
@@ -646,7 +809,7 @@ func _draw_toast(size: Vector2) -> void:
 	var a := clampf(_toast_t / 0.5, 0.0, 1.0)
 	var text := _toast
 	var w := UiStyle.bold().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x + 40.0
-	var r := Rect2(size.x * 0.5 - w * 0.5, size.y - 120.0, w, 34)
+	var r := Rect2(size.x * 0.5 - w * 0.5, size.y - 168.0, w, 34)
 	_canvas.draw_style_box(UiStyle.box(Color(0.03, 0.035, 0.05, 0.78 * a), Color(1, 1, 1, 0.14 * a), 8), r)
 	_txt(text, Vector2(r.position.x, r.position.y + 25), 22, Color(1, 1, 1, a), UiStyle.bold(), HORIZONTAL_ALIGNMENT_CENTER, w)
 
@@ -695,7 +858,7 @@ func _draw_prompts(size: Vector2) -> void:
 			else:
 				lines.append(["PIT LANE  %d km/h LIMIT" % int(RaceRules.PIT_SPEED_LIMIT_KMH), UiStyle.AMBER])
 		if rules.damage_critical and rules.session == RaceRules.Session.RACE:
-			lines.append(["DAMAGE CRITICAL: PIT OR RETIRE", UiStyle.ACCENT if fmod(_flash, 0.8) < 0.5 else UiStyle.AMBER])
+			lines.append(["BLACK AND ORANGE FLAG: PIT FOR REPAIRS BEFORE THE LINE", Color(1.0, 0.55, 0.1) if fmod(_flash, 0.8) < 0.5 else UiStyle.ACCENT])
 		if rules.stopped_for >= RaceRules.STOPPED_WARN and rules.session == RaceRules.Session.RACE:
 			lines.append(["STOPPED: RETIRED IN %d s" % int(ceil(RaceRules.STOPPED_RETIRE - rules.stopped_for)), UiStyle.ACCENT])
 		if rules.beyond_line:

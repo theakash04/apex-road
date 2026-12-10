@@ -494,7 +494,7 @@ func _add_fence() -> void:
 # ---------------------------------------------------------------- trees
 
 static func _leaf_texture(conifer: bool) -> ImageTexture:
-	var n := 128
+	var n := 192
 	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4421 if conifer else 3317
@@ -512,7 +512,7 @@ static func _leaf_texture(conifer: bool) -> ImageTexture:
 				inside = r < 0.84
 			if not inside:
 				img.set_pixel(x, y, Color(0, 0, 0, 0))
-	var puffs := 110 if conifer else 140
+	var puffs := 300 if conifer else 340
 	for i in puffs:
 		var cx := rng.randf_range(0.18, 0.82)
 		var cy := rng.randf_range(0.14, 0.88)
@@ -521,10 +521,12 @@ static func _leaf_texture(conifer: bool) -> ImageTexture:
 			cx = rng.randf_range(0.5 - w_at, 0.5 + w_at)
 		elif Vector2(cx - 0.5, cy - 0.5).length() > 0.38:
 			continue
-		var rad := rng.randf_range(4.0, 9.5)
-		var shade := lerpf(0.58, 1.08, 1.0 - cy * 0.55) * rng.randf_range(0.82, 1.14)
-		var base_c := Color(0.15, 0.24, 0.13) if conifer else Color(0.22, 0.30, 0.15)
-		var c := Color(base_c.r * shade, base_c.g * shade, base_c.b * shade, 1.0)
+		var rad := rng.randf_range(3.5, 8.0)
+		# Light from above and the left: upper clusters are brighter, the underside sits in shade.
+		var shade := lerpf(0.55, 1.18, 1.0 - cy * 0.8) * (1.0 + (0.5 - cx) * 0.22) * rng.randf_range(0.85, 1.12)
+		var base_c := Color(0.17, 0.31, 0.17) if conifer else Color(0.26, 0.38, 0.15)
+		if not conifer and rng.randf() < 0.18:
+			base_c = Color(0.36, 0.40, 0.14)      # a few sun-dried olive clusters break up the green
 		var px0 := maxi(0, int(cx * n - rad))
 		var px1 := mini(n - 1, int(cx * n + rad))
 		var py0 := maxi(0, int(cy * n - rad))
@@ -532,8 +534,11 @@ static func _leaf_texture(conifer: bool) -> ImageTexture:
 		for py in range(py0, py1 + 1):
 			for px in range(px0, px1 + 1):
 				var d := Vector2(float(px) - cx * n, float(py) - cy * n).length()
-				if d < rad * rng.randf_range(0.75, 1.05):
-					img.set_pixel(px, py, c)
+				if d < rad * rng.randf_range(0.82, 1.04):
+					# Rounded cluster: bright core, darker rim.
+					var round_k := 1.12 - 0.42 * (d / rad)
+					var sh := shade * round_k
+					img.set_pixel(px, py, Color(base_c.r * sh, base_c.g * sh, base_c.b * sh, 1.0))
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
@@ -625,8 +630,8 @@ func _tree_mesh(conifer: bool) -> ArrayMesh:
 	var h := 6.6 if conifer else 5.0
 	var hw := 2.3 if conifer else 2.8
 	# Three vertical crossed cards for 3D canopy volume without an edge-on horizontal seam.
-	for k in 3:
-		var a := float(k) * (PI / 3.0)
+	for k in 4:
+		var a := float(k) * (PI / 4.0)
 		var dir := Vector3(cos(a), 0.0, sin(a)) * hw
 		var n := Vector3(-sin(a), 0.25, cos(a)).normalized()
 		_quad_uv(leaf_st,

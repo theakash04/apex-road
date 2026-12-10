@@ -79,7 +79,7 @@ func _init() -> void:
 			c.tyres.temp[i] = temp
 		var peak := 0.0
 		for i in 120 * 2:
-			c.step(DT, _inp(0.0, 0.0, 0.35), world)
+			c.step(DT, _inp(0.0, 0.0, 1.0), world)
 			peak = maxf(peak, absf(c.g_lat))
 		peaks[temp] = peak
 	_check(peaks[102.0] > peaks[50.0] * 1.08, "cold tyres give less cornering grip (%.2f g at 50 C, %.2f g at 102 C)" % [peaks[50.0], peaks[102.0]])

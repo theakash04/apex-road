@@ -74,6 +74,7 @@ func _init() -> void:
 			inp.steer = steer
 			inp.throttle = 1.0 if p.speed * 3.6 < kmh else 0.15
 			p.step(dt, inp, world)
+			p.pos.x = 0.0      # a skid-pad: stay on the road however far the car turns
 			peak_lat = maxf(peak_lat, absf(p.g_lat))
 			gl = p.g_lat
 		print("corner @%3.0f km/h: peak %.2f g, end %.2f g, speed %.0f, drift %.1f deg" % [kmh, peak_lat, gl, p.speed * 3.6, p.drift_angle_deg])

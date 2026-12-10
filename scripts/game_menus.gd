@@ -1645,32 +1645,73 @@ func show_results(result: Dictionary, broke: Dictionary) -> void:
 
 	# right: lap table and map
 	var rcol := VBoxContainer.new()
-	rcol.custom_minimum_size = Vector2(300, 0)
+	rcol.custom_minimum_size = Vector2(420, 0)
 	rcol.add_theme_constant_override("separation", 4)
 	body.add_child(rcol)
 	rcol.add_child(_label("LAPS", 13, DIM, UiStyle.bold()))
 	var laps: Array = result.laps
 	if laps.is_empty():
 		rcol.add_child(_label("no lap completed", 16, DIM, UiStyle.text()))
+	# The fastest of each sector over the valid laps, and which lap set it.
+	var best_sec: Array[float] = [-1.0, -1.0, -1.0]
+	var best_sec_lap: Array[int] = [0, 0, 0]
+	for i in laps.size():
+		var l: Dictionary = laps[i]
+		var secs: Array = l.get("sectors", [])
+		if not l.valid or secs.size() < 3:
+			continue
+		for k in 3:
+			var v: float = secs[k]
+			if v > 0.0 and (best_sec[k] < 0.0 or v < best_sec[k]):
+				best_sec[k] = v
+				best_sec_lap[k] = i + 1
+	var head := HBoxContainer.new()
+	rcol.add_child(head)
+	for hdr in ["", "S1", "S2", "S3", "LAP"]:
+		var hl := _label(hdr, 12, DIM, UiStyle.bold())
+		hl.custom_minimum_size = Vector2(90 if hdr == "LAP" else (70 if hdr != "" else 52), 0)
+		hl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT if hdr != "" else HORIZONTAL_ALIGNMENT_LEFT
+		head.add_child(hl)
 	for i in mini(laps.size(), 10):
 		var l: Dictionary = laps[i]
 		var row := HBoxContainer.new()
 		rcol.add_child(row)
-		var n := _label("LAP %d" % (i + 1), 16, DIM, UiStyle.text())
-		n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var n := _label("L%d" % (i + 1), 16, DIM, UiStyle.text())
+		n.custom_minimum_size = Vector2(52, 0)
 		row.add_child(n)
+		var secs: Array = l.get("sectors", [])
+		for k in 3:
+			var st := "-"
+			var scol := INK
+			if secs.size() == 3 and float(secs[k]) > 0.0:
+				st = "%.3f" % float(secs[k])
+				if l.valid and is_equal_approx(float(secs[k]), best_sec[k]):
+					scol = UiStyle.PURPLE
+			var sl := _label(st, 15, scol if l.valid else DIM, UiStyle.bold())
+			sl.custom_minimum_size = Vector2(70, 0)
+			sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			row.add_child(sl)
 		var col := INK
 		var txt := LapTimer.fmt(l.time)
 		if not l.valid:
 			col = Color(1.0, 0.45, 0.4)
-			txt += "  X"
+			txt += " X"
 		elif is_equal_approx(float(l.time), best_lap):
 			col = UiStyle.PURPLE
-		row.add_child(_label(txt, 18, col, UiStyle.bold()))
+		var tl := _label(txt, 17, col, UiStyle.bold())
+		tl.custom_minimum_size = Vector2(90, 0)
+		tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(tl)
 	if laps.size() > 10:
 		rcol.add_child(_label("+ %d more" % (laps.size() - 10), 14, DIM, UiStyle.text()))
+	if best_sec[0] > 0.0 and best_sec[1] > 0.0 and best_sec[2] > 0.0:
+		var ideal := best_sec[0] + best_sec[1] + best_sec[2]
+		rcol.add_child(_spacer(4))
+		rcol.add_child(_label("FASTEST SECTORS", 13, DIM, UiStyle.bold()))
+		rcol.add_child(_label("S1 %.3f (L%d)   S2 %.3f (L%d)   S3 %.3f (L%d)" % [best_sec[0], best_sec_lap[0], best_sec[1], best_sec_lap[1], best_sec[2], best_sec_lap[2]], 14, UiStyle.PURPLE, UiStyle.bold()))
+		rcol.add_child(_label("IDEAL LAP  " + LapTimer.fmt(ideal), 15, INK, UiStyle.bold()))
 	if laps.size() > 0:
-		rcol.add_child(_label("X = lap deleted (track limits)", 12, DIM, UiStyle.text()))
+		rcol.add_child(_label("X = lap deleted (track limits)   purple = fastest", 12, DIM, UiStyle.text()))
 	rcol.add_child(_result_map)
 	_result_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 

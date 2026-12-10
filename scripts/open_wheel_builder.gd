@@ -53,12 +53,20 @@ static func build(m: CarModel) -> void:
 
 static func _make_materials(spec: CarSpec) -> Dictionary:
 	var d := {}
-	d.paint = _mat(spec.body_color, 0.28, 0.22, 0.85)
-	d.paint_light = _mat(spec.body_color.lightened(0.08), 0.28, 0.22, 0.85)
+	# Very dark liveries vanish in the car's own shadow: lift them to a saturated mid tone.
+	var body := spec.body_color
+	if body.v < 0.42:
+		body = Color.from_hsv(body.h, minf(body.s, 0.92), clampf(body.v * 1.8 + 0.12, 0.0, 0.66))
+	d.paint = _mat(body, 0.14, 0.24, 0.9)
+	d.paint_light = _mat(body.lightened(0.08), 0.14, 0.24, 0.9)
 	for k in ["paint", "paint_light"]:
-		(d[k] as StandardMaterial3D).clearcoat_enabled = true
-		(d[k] as StandardMaterial3D).clearcoat = 0.85
-		(d[k] as StandardMaterial3D).clearcoat_roughness = 0.09
+		var pm := d[k] as StandardMaterial3D
+		pm.clearcoat_enabled = true
+		pm.clearcoat = 0.9
+		pm.clearcoat_roughness = 0.07
+		pm.rim_enabled = true      # a soft edge light so the bodywork keeps its shape in shadow
+		pm.rim = 0.22
+		pm.rim_tint = 0.55
 	d.red = _mat(spec.accent_color, 0.22, 0.26, 0.75)
 	d.yellow = _mat(spec.caliper_color, 0.20, 0.30, 0.55)
 	d.caliper = _mat(spec.caliper_color, 0.35, 0.28, 0.8)
@@ -98,11 +106,20 @@ static func _rubber_mat() -> StandardMaterial3D:
 	img.adjust_bcs(1.06, 0.22, 1.0)
 	var tex := ImageTexture.create_from_image(img)
 	m.albedo_texture = tex
-	m.albedo_color = Color(0.075, 0.075, 0.08)
-	m.roughness = 0.87
+	m.albedo_color = Color(0.135, 0.135, 0.145)
+	m.roughness = 0.78
 	m.metallic = 0.0
-	m.metallic_specular = 0.18
+	m.metallic_specular = 0.3
 	m.uv1_scale = Vector3(2.8, 2.8, 1.0)
+	# Fine rubber grain and marbles as a normal map, and an edge light: a black tyre is otherwise a flat hole.
+	var nimg := img.duplicate() as Image
+	nimg.bump_map_to_normal_map(3.0)
+	m.normal_enabled = true
+	m.normal_texture = ImageTexture.create_from_image(nimg)
+	m.normal_scale = 0.8
+	m.rim_enabled = true
+	m.rim = 0.45
+	m.rim_tint = 0.2
 	return m
 
 
@@ -433,11 +450,13 @@ static func _build_airbox_and_fin(parent: Node3D, is22: bool = false) -> void:
 
 ## The roll-hoop camera pod on top of the airbox, in the car's identifying colour.
 static func _build_tcam_pod(parent: Node3D, spec: CarSpec) -> void:
-	var pod_mat := _mat(spec.tcam_color, 0.1, 0.35, 0.6)
-	var p := spec.cam_tcam + Vector3(0, 0.03, 0)   # the lens looks out of the pod at the T-Cam position
-	_tube(parent, Vector3(p.x, 1.0, p.z), p + Vector3(0, -0.02, 0.0), 0.016, _mats.carbon)
-	_box(parent, Vector3(0.075, 0.055, 0.12), p + Vector3(0, 0.02, 0.0), pod_mat)
-	_box(parent, Vector3(0.04, 0.03, 0.02), p + Vector3(0, 0.022, -0.065), _mats.black)   # lens
+	# Matt, so it never mirrors the sky as a red-to-blue smear. The body sits BEHIND the T-Cam eye
+	# (the car's front is -z): from the cockpit view the camera looks out of the lens, not at the pod.
+	var pod_mat := _mat(spec.tcam_color, 0.0, 0.6, 0.0)
+	var p := spec.cam_tcam + Vector3(0, 0.03, 0)
+	_tube(parent, Vector3(p.x, 1.0, p.z + 0.08), p + Vector3(0, -0.02, 0.08), 0.016, _mats.carbon)
+	_box(parent, Vector3(0.075, 0.055, 0.12), p + Vector3(0, 0.02, 0.09), pod_mat)
+	_box(parent, Vector3(0.04, 0.03, 0.02), p + Vector3(0, 0.022, 0.02), _mats.black)   # lens
 
 
 # ---------------------------------------------------------------- wings

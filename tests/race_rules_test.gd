@@ -76,8 +76,24 @@ func _init() -> void:
 	c3.damage_rear = 0.5
 	r3.update(0.01, c3, _proj(0.0, 0.0), timer)
 	_check(r3.phase == RaceRules.Phase.RACING, "a destroyed front wing alone does not end the race")
-	_check(r3.damage_critical or c3.damage_total() >= 0.8, "...but it is flagged critical")
+	_check(not r3.damage_critical and c3.damage_total() < 0.4, "...and wing damage alone is not structural (no flag)")
+	c3.damage_left = 0.7
+	r3.update(0.01, c3, _proj(0.0, 0.0), timer)
+	_check(r3.damage_critical and r3.phase == RaceRules.Phase.RACING, "a badly hurt corner shows the black-and-orange flag")
+	r3.laps_completed += 1
+	r3.update(0.01, c3, _proj(0.0, 0.0), timer)
+	_check(r3.phase == RaceRules.Phase.RETIRED and str(r3.retire_reason).begins_with("IGNORED"), "ignoring the flag for a whole lap retires the car")
+	r3 = _rules(RaceRules.Session.RACE, 3)
+	results.clear()
+	r3.finished.connect(func(res: Dictionary) -> void: results.append(res))
+	r3.begin_race(1)
 	c3.damage_left = 0.98
+	c3.damage_right = 0.0
+	c3.damage_front = 0.0
+	c3.damage_rear = 0.0
+	_check(c3.damage_total() < 1.0, "98 % on one corner alone is not yet 100 % damage")
+	c3.damage_left = 1.0
+	c3.damage_left = 1.0
 	r3.update(0.01, c3, _proj(0.0, 0.0), timer)
 	_check(r3.phase == RaceRules.Phase.RETIRED and results.size() == 1, "a collapsed corner retires the car")
 	_check(results[0].status == "DNF" and str(results[0].reason).begins_with("SUSPENSION"), "the classification says DNF: suspension failure")
