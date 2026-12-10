@@ -61,18 +61,21 @@ func build(pos: Vector3, yaw: float, half_width: float) -> void:
 	basis = Basis(right, Vector3.UP, -tang)   # local -Z = direction of travel
 
 	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.08, 0.09, 0.11)
-	dark.metallic = 0.6
-	dark.roughness = 0.45
-	var white := StandardMaterial3D.new()
-	white.albedo_color = Color(0.85, 0.86, 0.9)
-	white.roughness = 0.5
+	dark.albedo_color = Color(0.09, 0.10, 0.12)
+	dark.metallic = 0.65
+	dark.roughness = 0.42
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color(0.24, 0.26, 0.29)
+	steel.metallic = 0.72
+	steel.roughness = 0.38
 
-	var span := half_width + 2.6
+	var span := half_width + 2.8
 	for side in [-1.0, 1.0]:
-		_add_box(Vector3(0.7, 8.4, 0.7), Vector3(side * span, 4.2, 0), white)
-	_add_box(Vector3(span * 2.0 + 0.7, 0.9, 1.0), Vector3(0, 8.1, 0), white)
-	_add_box(Vector3(span * 2.0 + 0.7, 0.06, 1.02), Vector3(0, 7.62, 0), dark)
+		_add_box(Vector3(0.45, 8.2, 0.45), Vector3(side * span, 4.1, 0), steel)
+		_add_box(Vector3(0.22, 8.2, 0.22), Vector3(side * (span + 0.55), 4.1, 0), steel)
+	_add_box(Vector3(span * 2.0 + 1.4, 0.85, 0.75), Vector3(0, 7.95, 0), dark)
+	_add_box(Vector3(span * 2.0 + 1.4, 0.14, 0.82), Vector3(0, 8.42, 0), steel)
+	_add_box(Vector3(span * 2.0 + 1.4, 0.08, 0.82), Vector3(0, 7.50, 0), steel)
 
 	_lamp_mat_on = StandardMaterial3D.new()
 	_lamp_mat_on.albedo_color = Color(1, 0.1, 0.06)

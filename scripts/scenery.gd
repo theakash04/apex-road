@@ -177,55 +177,105 @@ func _commit(st: SurfaceTool) -> ArrayMesh:
 
 # ---------------------------------------------------------------- pit complex
 
+func _quad_uv(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+		uva: Vector2, uvb: Vector2, uvc: Vector2, uvd: Vector2, n: Vector3, srgb: Color) -> void:
+	var col := srgb.srgb_to_linear()
+	var cw := (b - a).cross(c - a).dot(n) < 0.0
+	var pts: Array[Vector3]
+	var uvs: Array[Vector2]
+	if cw:
+		pts = [a, b, c, a, c, d]
+		uvs = [uva, uvb, uvc, uva, uvc, uvd]
+	else:
+		pts = [a, c, b, a, d, c]
+		uvs = [uva, uvc, uvb, uva, uvd, uvc]
+	for i in 6:
+		st.set_color(col)
+		st.set_normal(n)
+		st.set_uv(uvs[i])
+		st.add_vertex(pts[i])
+
+
 ## Garages and paddock building on the far side of the pit lane (left of the main straight), with
-## garage doors, a glass race-control tower, the roof overhang you see on TV and the pit-wall stands.
+## ribbed roller doors, reflective curtain-wall glass, a race-control tower and slim timing stands.
 func _add_pit_complex() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var glass_st := SurfaceTool.new()
+	glass_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var centre_s := _start_s + 30.0
 	var length := 420.0
-	# The doors face the lane at PitLane.GARAGE_LAT + 0.4 (the front of the garage strip is 4.82 m
-	# toward the track from the frame).
 	var lat := -(PitLane.GARAGE_LAT + 0.4 + 4.82)
 	var base := _frame(centre_s, lat)
-	var wall_col := Color(0.82, 0.83, 0.86)
-	var dark := Color(0.08, 0.09, 0.11)
-	# Main block (3 storeys of paddock) and a lower pit-garage strip in front of it.
-	_box(st, base, Vector3(-9.0, 6.0, 0.0), Vector3(14.0, 12.0, length), wall_col, Color(0.6, 0.62, 0.66))
-	_box(st, base, Vector3(1.8, 2.2, 0.0), Vector3(6.0, 4.4, length), Color(0.74, 0.75, 0.78), Color(0.55, 0.57, 0.6))
-	# Roof overhang above the garages
-	_box(st, base, Vector3(5.5, 4.9, 0.0), Vector3(7.5, 0.35, length), Color(0.15, 0.16, 0.2))
-	# Garage doors: one per 12 m, dark with a coloured team stripe.
+	var wall_col := Color(0.76, 0.75, 0.72)
+	var trim_col := Color(0.16, 0.17, 0.19)
+	var roof_col := Color(0.42, 0.44, 0.47)
+	var shutter_col := Color(0.60, 0.62, 0.65)
+	var shutter_rib := Color(0.38, 0.40, 0.43)
+	var dark_recess := Color(0.06, 0.07, 0.09)
+
+	# Main 3-storey paddock block and lower pit-garage strip in front.
+	_box(st, base, Vector3(-9.0, 6.2, 0.0), Vector3(14.0, 12.4, length), wall_col, roof_col)
+	_box(st, base, Vector3(1.8, 2.2, 0.0), Vector3(6.0, 4.4, length), Color(0.70, 0.70, 0.68), Color(0.48, 0.50, 0.52))
+	# Structural dark fascia bands & canopy overhang with steel support posts.
+	_box(st, base, Vector3(5.2, 4.65, 0.0), Vector3(7.2, 0.28, length), trim_col, Color(0.32, 0.34, 0.37))
+	_box(st, base, Vector3(-1.95, 12.2, 0.0), Vector3(0.4, 0.6, length), trim_col)
+	_box(st, base, Vector3(-1.95, 6.7, 0.0), Vector3(0.3, 0.45, length), trim_col)
+	for i in int(length / 24.0) + 1:
+		var zp := -length * 0.5 + i * 24.0
+		_box(st, base, Vector3(8.2, 2.3, zp), Vector3(0.18, 4.6, 0.18), trim_col)
+
+	# Ribbed roller garage doors: one per 12 m with subtle muted header strips.
 	var n_doors := int(length / 12.0)
-	var accents: Array[Color] = [Color(0.8, 0.1, 0.1), Color(0.1, 0.35, 0.8), Color(0.95, 0.55, 0.05),
-		Color(0.1, 0.6, 0.45), Color(0.85, 0.85, 0.9), Color(0.55, 0.15, 0.7)]
+	var accents: Array[Color] = [
+		Color(0.56, 0.13, 0.12), Color(0.13, 0.28, 0.56), Color(0.62, 0.38, 0.10),
+		Color(0.14, 0.42, 0.34), Color(0.58, 0.58, 0.60), Color(0.36, 0.18, 0.46),
+	]
 	for i in n_doors:
 		var z := -length * 0.5 + 6.0 + i * 12.0
-		_box(st, base, Vector3(4.82, 1.9, z), Vector3(0.3, 3.4, 9.0), dark)
-		_box(st, base, Vector3(4.86, 3.85, z), Vector3(0.3, 0.45, 9.0), accents[i % accents.size()])
-	# Windows band on the paddock block
+		_box(st, base, Vector3(4.81, 1.9, z), Vector3(0.24, 3.4, 9.0), dark_recess)
+		_box(st, base, Vector3(4.86, 2.15, z), Vector3(0.20, 2.8, 8.6), shutter_col)
+		for rib in 4:
+			_box(st, base, Vector3(4.92, 1.15 + rib * 0.65, z), Vector3(0.12, 0.12, 8.55), shutter_rib)
+		_box(st, base, Vector3(4.88, 3.85, z), Vector3(0.26, 0.34, 9.0), accents[i % accents.size()])
+
+	# Reflective curtain-wall glass bands on 2nd & 3rd floor paddock suites + vertical mullions.
+	_box(glass_st, base, Vector3(-1.92, 8.4, 0.0), Vector3(0.14, 2.3, length - 4.0), Color(0.1, 0.14, 0.18))
+	_box(glass_st, base, Vector3(-1.92, 5.4, 0.0), Vector3(0.14, 1.8, length - 4.0), Color(0.1, 0.14, 0.18))
 	for i in int(length / 6.0):
 		var z2 := -length * 0.5 + 3.0 + i * 6.0
-		_box(st, base, Vector3(-1.95, 8.2, z2), Vector3(0.2, 1.6, 4.4), Color(0.1, 0.16, 0.24))
-		_box(st, base, Vector3(-1.95, 5.0, z2), Vector3(0.2, 1.6, 4.4), Color(0.1, 0.16, 0.24))
-	# Race-control tower at the finish line end
+		_box(st, base, Vector3(-1.82, 8.4, z2), Vector3(0.12, 2.35, 0.16), trim_col)
+		_box(st, base, Vector3(-1.82, 5.4, z2), Vector3(0.12, 1.85, 0.16), trim_col)
+
+	# Race-control tower near the finish line with reflective glass decks.
 	var tower := _frame(_start_s + 10.0, lat)
-	_box(st, tower, Vector3(-9.0, 15.0, 0.0), Vector3(12.0, 30.0, 16.0), Color(0.78, 0.79, 0.83), Color(0.5, 0.52, 0.56))
-	_box(st, tower, Vector3(-2.7, 24.0, 0.0), Vector3(0.3, 4.0, 15.0), Color(0.12, 0.2, 0.3))
-	_box(st, tower, Vector3(-2.7, 19.0, 0.0), Vector3(0.3, 2.0, 15.0), Color(0.12, 0.2, 0.3))
-	_box(st, tower, Vector3(-6.0, 31.0, 0.0), Vector3(18.0, 0.8, 20.0), Color(0.15, 0.16, 0.2))
-	# Pit-wall stands: one timing stand per garage, sitting on the wall.
+	_box(st, tower, Vector3(-9.0, 15.0, 0.0), Vector3(12.0, 30.0, 16.0), Color(0.72, 0.72, 0.70), roof_col)
+	_box(glass_st, tower, Vector3(-6.0, 24.0, 0.0), Vector3(7.0, 4.2, 16.4), Color(0.1, 0.14, 0.18))
+	_box(glass_st, tower, Vector3(-6.0, 18.8, 0.0), Vector3(6.6, 2.2, 16.2), Color(0.1, 0.14, 0.18))
+	_box(st, tower, Vector3(-6.0, 26.6, 0.0), Vector3(18.0, 0.6, 20.0), trim_col, roof_col)
+	_box(st, tower, Vector3(-6.0, 31.2, 0.0), Vector3(19.0, 0.5, 21.0), trim_col, roof_col)
+
+	# Compact pit-wall timing stands along the wall.
 	for i in n_doors:
 		var z3 := -length * 0.5 + 6.0 + i * 12.0
 		var stand_s := centre_s - z3
 		var stand_r := PitLane.rel(stand_s, _start_s, _d.length)
 		if stand_r < PitLane.ENTRY_END + 4.0 or stand_r > PitLane.EXIT_START - 4.0:
 			continue
-		# On top of the wall (the car's body never reaches over it), not beside it in the lane.
 		var stand := _frame(stand_s, -PitLane.WALL_MID)
-		_box(st, stand, Vector3(0, 1.45, 0), Vector3(0.9, 0.9, 2.6), Color(0.1, 0.11, 0.14))
-		_box(st, stand, Vector3(0, 2.05, 0), Vector3(0.8, 0.3, 2.4), accents[i % accents.size()])
-	_mesh_instance("PitComplex", _commit(st), _vertex_color_material())
+		_box(st, stand, Vector3(0, 1.32, 0), Vector3(0.65, 0.65, 2.2), trim_col)
+		_box(st, stand, Vector3(0, 2.15, 0), Vector3(0.85, 0.08, 2.4), trim_col)
+		_box(st, stand, Vector3(0.3, 1.72, 0), Vector3(0.08, 0.25, 2.0), accents[i % accents.size()])
+
+	_mesh_instance("PitComplex", _commit(st), _vertex_color_material(0.82))
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.albedo_color = Color(0.05, 0.08, 0.11)
+	glass_mat.metallic = 0.88
+	glass_mat.roughness = 0.08
+	glass_mat.clearcoat_enabled = true
+	glass_mat.clearcoat = 0.7
+	_mesh_instance("PitGlass", _commit(glass_st), glass_mat, false)
+
 	_blocked.append(Vector3(base.origin.x, base.origin.z, 250.0))
 	for ds in range(-200, 201, 25):
 		for lat_p in [-(PitLane.WALL_MID), lat - 12.0]:
@@ -234,6 +284,42 @@ func _add_pit_complex() -> void:
 
 
 # ---------------------------------------------------------------- grandstands
+
+static func _crowd_texture() -> ImageTexture:
+	var w := 256
+	var h := 128
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9001
+	var palette: Array[Color] = [
+		Color(0.24, 0.26, 0.30), Color(0.45, 0.16, 0.15), Color(0.18, 0.28, 0.44),
+		Color(0.55, 0.52, 0.48), Color(0.32, 0.34, 0.28), Color(0.60, 0.44, 0.18),
+		Color(0.16, 0.17, 0.20), Color(0.36, 0.22, 0.20),
+	]
+	var skins: Array[Color] = [Color(0.68, 0.54, 0.44), Color(0.54, 0.40, 0.30), Color(0.36, 0.25, 0.18)]
+	var rows := 16
+	var row_h := h / rows
+	for r in rows:
+		var y0 := r * row_h
+		for y in range(y0, y0 + row_h):
+			for x in w:
+				var seat := (y - y0) < 2
+				var col := Color(0.22, 0.23, 0.25, 1.0) if seat else Color(0.30, 0.31, 0.33, 1.0)
+				img.set_pixel(x, y, col)
+		var x := 0
+		while x < w:
+			var step_w := rng.randi_range(3, 5)
+			if rng.randf() > 0.14:
+				var shirt := palette[rng.randi() % palette.size()]
+				var skin := skins[rng.randi() % skins.size()]
+				for dx in mini(step_w - 1, w - x):
+					for dy in range(2, row_h):
+						var c := skin if dy >= row_h - 2 and dx >= 1 and dx <= 2 else shirt
+						img.set_pixel(x + dx, y0 + dy, c)
+			x += step_w
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
 
 func _add_grandstands() -> void:
 	# [distance along the lap, side (+1 right / -1 left), length, rows]
@@ -248,15 +334,25 @@ func _add_grandstands() -> void:
 		[0.85 * _d.length, -1.0, 100.0, 8],
 	]
 	var built := 0
-	var mat := _vertex_color_material(0.9)
+	var mat := _vertex_color_material(0.86)
+	var crowd_mat := StandardMaterial3D.new()
+	crowd_mat.albedo_texture = _crowd_texture()
+	crowd_mat.roughness = 0.9
+	crowd_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	crowd_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var idx := 0
 	for sp: Array in specs:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		var n := _stand(st, fposmod(sp[0] as float, _d.length), sp[1] as float, sp[2] as float, sp[3] as int)
+		var crowd_st := SurfaceTool.new()
+		crowd_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var n := _stand(st, crowd_st, fposmod(sp[0] as float, _d.length), sp[1] as float, sp[2] as float, sp[3] as int)
 		built += n
 		if n > 0:
-			_stand_nodes.append(_mesh_instance("Stand%d" % idx, _commit(st), mat, false))
+			var mi := _mesh_instance("Stand%d" % idx, _commit(st), mat, false)
+			_stand_nodes.append(mi)
+			var cmi := _mesh_instance("StandCrowd%d" % idx, _commit(crowd_st), crowd_mat, false)
+			_stand_nodes.append(cmi)
 		idx += 1
 	stand_chunks = built
 
@@ -278,62 +374,51 @@ func _stand_chunk_fits(s: float, side: float, rows: int) -> bool:
 	return true
 
 
-## Build one stand as a row of chunks along the track. Chunks that would touch another piece of
-## track are skipped. Returns the number of chunks built.
-func _stand(st: SurfaceTool, s_mid: float, side: float, length: float, rows: int) -> int:
+## Build one stand as a row of chunks along the track. Returns the number of chunks built.
+func _stand(st: SurfaceTool, crowd_st: SurfaceTool, s_mid: float, side: float, length: float, rows: int) -> int:
 	var n := int(ceil(length / STAND_CHUNK))
 	var built := 0
 	for c in n:
 		var s := s_mid - length * 0.5 + (c + 0.5) * STAND_CHUNK
 		if not _stand_chunk_fits(s, side, rows):
 			continue
-		_stand_chunk(st, s, side, rows, c % 3 == 0)
+		_stand_chunk(st, crowd_st, s, side, rows, c % 2 == 0)
 		built += 1
 	return built
 
 
-func _stand_chunk(st: SurfaceTool, s: float, side: float, rows: int, pillar: bool) -> void:
+func _stand_chunk(st: SurfaceTool, crowd_st: SurfaceTool, s: float, side: float, rows: int, pillar: bool) -> void:
 	var xf := _frame(s, side * (WALL + STAND_GAP))
 	var foot := rows * 0.95
 	for lat in [WALL + 3.0, WALL + STAND_GAP + foot * 0.5, WALL + STAND_GAP + foot + 3.0]:
 		for dz in [-STAND_CHUNK * 0.5, STAND_CHUNK * 0.5]:
 			var q := _frame(s + dz, side * lat).origin
 			stand_points.append(Vector3(q.x, q.z, lat))
-	var len_c := STAND_CHUNK + 0.4        # a little overlap so curved stands have no gaps
+	var len_c := STAND_CHUNK + 0.4
 	var row_depth := 0.95
 	var row_h := 0.55
-	var colors: Array[Color] = [
-		Color(0.75, 0.15, 0.12), Color(0.15, 0.3, 0.7), Color(0.9, 0.8, 0.25), Color(0.9, 0.9, 0.92),
-		Color(0.2, 0.2, 0.25), Color(0.85, 0.5, 0.15), Color(0.2, 0.55, 0.35), Color(0.6, 0.3, 0.6)]
-	var spectators := int(len_c / 1.1)
-	var front := 2 if side > 0.0 else 1     # the x face that looks at the track
 	var depth := rows * row_depth
 	var top := rows * row_h
-	# The rake: one sloped concrete slab (not stacked steps, which hid the crowd behind a wall).
-	var slope := atan2(top, side * depth)
-	var slab_xf := xf * Transform3D(Basis(Vector3.BACK, slope), Vector3(side * depth * 0.5, top * 0.5 + 0.1, 0.0))
-	_box(st, slab_xf, Vector3.ZERO, Vector3(sqrt(depth * depth + top * top), 0.3, len_c), Color(0.62, 0.62, 0.64), Color(0.7, 0.7, 0.72), 4)
-	var skins: Array[Color] = [Color(0.9, 0.72, 0.58), Color(0.7, 0.5, 0.36), Color(0.45, 0.3, 0.2), Color(0.95, 0.8, 0.68)]
-	for r in rows:
-		var x := side * (r * row_depth + 0.5 * row_depth)
-		var y := (r + 0.5) * row_h + 0.25            # the slab surface under this row
-		for k in spectators:
-			var z := -len_c * 0.5 + (k + 0.5) * (len_c / spectators)
-			var col: Color
-			if _rng.randf() < 0.18:
-				col = Color(0.78, 0.78, 0.8)      # empty seat
-			else:
-				col = colors[_rng.randi() % colors.size()].lerp(Color(0.6, 0.55, 0.5), _rng.randf() * 0.3)
-			var w := len_c / spectators * 0.78
-			_box(st, xf, Vector3(x, y + 0.4, z), Vector3(0.5, 0.8, w), col, Color(-1, 0, 0), 4 | front)
-			if col != Color(0.78, 0.78, 0.8):
-				_box(st, xf, Vector3(x, y + 0.93, z), Vector3(0.26, 0.26, 0.26), skins[_rng.randi() % skins.size()], Color(-1, 0, 0), 4 | front)
-	_box(st, xf, Vector3(side * (depth + 0.3), top * 0.5, 0.0), Vector3(0.6, top + 1.5, len_c), Color(0.7, 0.7, 0.72), Color(-1, 0, 0), 15)
-	var roof_y := top + 3.6
-	_box(st, xf, Vector3(side * (depth * 0.55), roof_y, 0.0), Vector3(depth * 1.15, 0.35, len_c), Color(0.86, 0.87, 0.9), Color(0.92, 0.93, 0.95), 15)
+
+	# Textured spectator rake (2 triangles per chunk instead of hundreds of voxel boxes).
+	var p0 := xf * Vector3(0.0, 0.7, -len_c * 0.5)
+	var p1 := xf * Vector3(0.0, 0.7, len_c * 0.5)
+	var p2 := xf * Vector3(side * depth, top + 0.7, len_c * 0.5)
+	var p3 := xf * Vector3(side * depth, top + 0.7, -len_c * 0.5)
+	var rn := (xf.basis * Vector3(-side * top, depth, 0.0)).normalized()
+	_quad_uv(crowd_st, p0, p1, p2, p3,
+		Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, float(rows) / 16.0), Vector2(0.0, float(rows) / 16.0),
+		rn, Color.WHITE)
+
+	# Concrete front wall, rear wall, and pitched steel-truss canopy roof.
+	_box(st, xf, Vector3(-side * 0.15, 0.35, 0.0), Vector3(0.3, 0.7, len_c), Color(0.55, 0.56, 0.58))
+	_box(st, xf, Vector3(side * (depth + 0.3), top * 0.5 + 0.35, 0.0), Vector3(0.5, top + 1.4, len_c), Color(0.52, 0.53, 0.55), Color(-1, 0, 0), 15)
+	var roof_y := top + 3.8
+	var roof_xf := xf * Transform3D(Basis(Vector3.BACK, side * 0.12), Vector3(side * (depth * 0.5), roof_y, 0.0))
+	_box(st, roof_xf, Vector3.ZERO, Vector3(depth * 1.22, 0.22, len_c), Color(0.72, 0.74, 0.77), Color(0.80, 0.81, 0.84), 15)
 	if pillar:
-		_box(st, xf, Vector3(side * (depth + 0.2), roof_y * 0.5, 0.0), Vector3(0.4, roof_y, 0.4), Color(0.3, 0.31, 0.35))
-	if pillar:
+		_box(st, xf, Vector3(side * (depth + 0.2), roof_y * 0.5, 0.0), Vector3(0.35, roof_y, 0.35), Color(0.24, 0.26, 0.29))
+		_box(st, roof_xf, Vector3(0.0, -0.25, 0.0), Vector3(depth * 1.18, 0.26, 0.16), Color(0.24, 0.26, 0.29))
 		_blocked.append(Vector3(xf.origin.x, xf.origin.z, STAND_CHUNK * 1.5 + depth * 0.6 + 12.0))
 
 
@@ -408,10 +493,66 @@ func _add_fence() -> void:
 
 # ---------------------------------------------------------------- trees
 
+static func _leaf_texture(conifer: bool) -> ImageTexture:
+	var n := 128
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4421 if conifer else 3317
+	for y in n:
+		for x in n:
+			var u := (float(x) + 0.5) / float(n) * 2.0 - 1.0
+			var v := (float(y) + 0.5) / float(n) * 2.0 - 1.0
+			var inside := false
+			if conifer:
+				var y_norm := (v + 1.0) * 0.5
+				var half_w := y_norm * 0.88 + 0.08 * sin(y_norm * 18.0)
+				inside = absf(u) < half_w and v > -0.92 and v < 0.92
+			else:
+				var r := Vector2(u, v * 1.05).length()
+				inside = r < 0.84
+			if not inside:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+	var puffs := 110 if conifer else 140
+	for i in puffs:
+		var cx := rng.randf_range(0.18, 0.82)
+		var cy := rng.randf_range(0.14, 0.88)
+		if conifer:
+			var w_at := cy * 0.42 + 0.06
+			cx = rng.randf_range(0.5 - w_at, 0.5 + w_at)
+		elif Vector2(cx - 0.5, cy - 0.5).length() > 0.38:
+			continue
+		var rad := rng.randf_range(4.0, 9.5)
+		var shade := lerpf(0.58, 1.08, 1.0 - cy * 0.55) * rng.randf_range(0.82, 1.14)
+		var base_c := Color(0.15, 0.24, 0.13) if conifer else Color(0.22, 0.30, 0.15)
+		var c := Color(base_c.r * shade, base_c.g * shade, base_c.b * shade, 1.0)
+		var px0 := maxi(0, int(cx * n - rad))
+		var px1 := mini(n - 1, int(cx * n + rad))
+		var py0 := maxi(0, int(cy * n - rad))
+		var py1 := mini(n - 1, int(cy * n + rad))
+		for py in range(py0, py1 + 1):
+			for px in range(px0, px1 + 1):
+				var d := Vector2(float(px) - cx * n, float(py) - cy * n).length()
+				if d < rad * rng.randf_range(0.75, 1.05):
+					img.set_pixel(px, py, c)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func _add_trees() -> void:
 	var round_tree := _tree_mesh(false)
 	var tall_tree := _tree_mesh(true)
-	var mat := _vertex_color_material(0.95)
+	var bark_mat := _vertex_color_material(0.95)
+	var foliage_mats: Array[StandardMaterial3D] = []
+	for conifer in [false, true]:
+		var fm := StandardMaterial3D.new()
+		fm.albedo_texture = _leaf_texture(conifer)
+		fm.vertex_color_use_as_albedo = true
+		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		fm.alpha_scissor_threshold = 0.45
+		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		fm.roughness = 0.9
+		fm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		foliage_mats.append(fm)
 	var xfs: Array[Array] = [[], []]
 	var cols: Array[Array] = [[], []]
 	var s := 0.0
@@ -421,7 +562,6 @@ func _add_trees() -> void:
 			for k in 4:
 				var lat := side * (WALL + 17.0 + _rng.randf() * _rng.randf() * 85.0)
 				if open_road:
-					# Close to the road at first, thinning out; a dense band at the invisible limit keeps the eye in.
 					lat = side * (CircuitWorld.ROAD_HALF + 8.0 + _rng.randf() * _rng.randf() * 52.0) if k < 3 \
 						else side * (CircuitWorld.OPEN_ROAD_WALL_LAT - 6.0 + _rng.randf() * 14.0)
 				var xf := _frame(s + _rng.randf_range(-9.0, 9.0), lat)
@@ -432,16 +572,17 @@ func _add_trees() -> void:
 					if _dist_to_track(p.x, p.z) < TREE_MIN_GAP:
 						continue
 				var kind := 1 if _rng.randf() < 0.3 else 0
-				var sc := _rng.randf_range(0.7, 1.35)
+				var sc := _rng.randf_range(0.75, 1.35)
 				var basis := Basis(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(sc, sc * _rng.randf_range(0.9, 1.25), sc))
 				xfs[kind].append(Transform3D(basis, p))
 				tree_positions.append(p)
-				var tint := _rng.randf_range(0.75, 1.2)
-				cols[kind].append(Color(tint * _rng.randf_range(0.9, 1.1), tint, tint * _rng.randf_range(0.8, 1.0)))
+				var tint := _rng.randf_range(0.78, 1.15)
+				cols[kind].append(Color(tint * _rng.randf_range(0.92, 1.06), tint, tint * _rng.randf_range(0.86, 1.0)))
 		s += station
 	var meshes: Array[Mesh] = [round_tree, tall_tree]
-	# One MultiMesh per map cell and tree kind: the renderer culls whole cells that are behind the
-	# camera or beyond the draw distance (a single MultiMesh would always draw all 2500 trees).
+	for kind in 2:
+		(meshes[kind] as ArrayMesh).surface_set_material(0, bark_mat)
+		(meshes[kind] as ArrayMesh).surface_set_material(1, foliage_mats[kind])
 	var buckets: Dictionary = {}
 	for kind in 2:
 		for i in xfs[kind].size():
@@ -464,30 +605,37 @@ func _add_trees() -> void:
 		var mmi := MultiMeshInstance3D.new()
 		mmi.name = "Trees_%d_%d_%d" % [key.x, key.y, kind]
 		mmi.multimesh = mm
-		mmi.material_override = mat
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = 900.0
 		_tree_nodes.append(mmi)
 		add_child(mmi)
 
 
-## Low-poly tree: a tapered trunk and either a lumpy round crown or a stack of cones.
+## Realistic crossed-card tree mesh: surface 0 is bark, surface 1 is alpha-tested leaf clusters.
 func _tree_mesh(conifer: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var bark := Color(0.28, 0.2, 0.13)
-	_cone(st, Vector3(0, 0, 0), 0.32, 0.16, 3.2, bark, 7)
-	if conifer:
-		var g := Color(0.1, 0.3, 0.14)
-		_cone(st, Vector3(0, 1.8, 0), 2.0, 0.0, 3.4, g, 9)
-		_cone(st, Vector3(0, 3.6, 0), 1.6, 0.0, 3.0, g.lightened(0.06), 9)
-		_cone(st, Vector3(0, 5.2, 0), 1.1, 0.0, 2.6, g.lightened(0.12), 9)
-	else:
-		var g := Color(0.2, 0.42, 0.16)
-		_blob(st, Vector3(0, 4.6, 0), 2.6, 2.1, g)
-		_blob(st, Vector3(1.3, 3.9, 0.5), 1.7, 1.4, g.lightened(0.1))
-		_blob(st, Vector3(-1.1, 4.2, -0.6), 1.8, 1.5, g.darkened(0.08))
-	return st.commit()
+	var trunk_st := SurfaceTool.new()
+	trunk_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var bark := Color(0.26, 0.19, 0.14)
+	_cone(trunk_st, Vector3(0, 0, 0), 0.28, 0.12, 3.6 if not conifer else 2.8, bark, 6)
+	var mesh := trunk_st.commit()
+
+	var leaf_st := SurfaceTool.new()
+	leaf_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var y0 := 1.4 if conifer else 2.2
+	var h := 6.6 if conifer else 5.0
+	var hw := 2.3 if conifer else 2.8
+	# Three vertical crossed cards for 3D canopy volume without an edge-on horizontal seam.
+	for k in 3:
+		var a := float(k) * (PI / 3.0)
+		var dir := Vector3(cos(a), 0.0, sin(a)) * hw
+		var n := Vector3(-sin(a), 0.25, cos(a)).normalized()
+		_quad_uv(leaf_st,
+			-dir + Vector3(0, y0, 0), dir + Vector3(0, y0, 0),
+			dir + Vector3(0, y0 + h, 0), -dir + Vector3(0, y0 + h, 0),
+			Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0), n, Color.WHITE)
+	var leaf_arr := leaf_st.commit_to_arrays()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, leaf_arr)
+	return mesh
 
 
 ## A cone/frustum standing on `base`, pointing up.
@@ -501,26 +649,6 @@ func _cone(st: SurfaceTool, base: Vector3, r0: float, r1: float, h: float, col: 
 		var t1 := base + Vector3(cos(a1) * r1, h, sin(a1) * r1)
 		var n := Vector3(cos((a0 + a1) * 0.5), 0.35, sin((a0 + a1) * 0.5)).normalized()
 		_quad(st, b0, t0, t1, b1, n, col)
-
-
-## A squashed low-poly sphere (UV sphere with few rings) with slightly darker underside.
-func _blob(st: SurfaceTool, centre: Vector3, rx: float, ry: float, col: Color) -> void:
-	var rings := 4
-	var segs := 8
-	for i in rings:
-		var p0 := PI * float(i) / float(rings)
-		var p1 := PI * float(i + 1) / float(rings)
-		for j in segs:
-			var a0 := TAU * float(j) / float(segs)
-			var a1 := TAU * float(j + 1) / float(segs)
-			var v00 := centre + Vector3(sin(p0) * cos(a0) * rx, cos(p0) * ry, sin(p0) * sin(a0) * rx)
-			var v01 := centre + Vector3(sin(p0) * cos(a1) * rx, cos(p0) * ry, sin(p0) * sin(a1) * rx)
-			var v10 := centre + Vector3(sin(p1) * cos(a0) * rx, cos(p1) * ry, sin(p1) * sin(a0) * rx)
-			var v11 := centre + Vector3(sin(p1) * cos(a1) * rx, cos(p1) * ry, sin(p1) * sin(a1) * rx)
-			var mid := (v00 + v01 + v10 + v11) * 0.25 - centre
-			var n := Vector3(mid.x / rx, mid.y / ry, mid.z / rx).normalized()
-			var shade := col.lerp(col.darkened(0.35), clampf(0.5 - n.y * 0.5, 0.0, 1.0))
-			_quad(st, v00, v10, v11, v01, n, shade)
 
 
 # ---------------------------------------------------------------- horizon hills
@@ -546,7 +674,7 @@ func _add_hills() -> void:
 			var rad := HILL_RADIUS + t * 230.0
 			var h := h_ring * (1.0 - t * t) if t > 0.0 else 0.0
 			verts.append(Vector3(cos(a) * rad, h, sin(a) * rad))
-			var c := Color(0.2, 0.32, 0.22).lerp(Color(0.36, 0.46, 0.32), clampf(h / 140.0, 0.0, 1.0))
+			var c := Color(0.18, 0.24, 0.16).lerp(Color(0.28, 0.34, 0.24), clampf(h / 140.0, 0.0, 1.0))
 			cols.append(c.srgb_to_linear())
 			norms.append(Vector3(-cos(a) * 0.45, 1.0, -sin(a) * 0.45).normalized())
 	for r in rows:

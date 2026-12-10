@@ -34,6 +34,9 @@ var smooth_fov: float = 60.0
 var head_sway_x: float = 0.0
 var head_sway_z: float = 0.0
 var shake_amt: float = 0.0
+var brake_nod: float = 0.0
+var _impact_amp: float = 0.0
+var _impact_time: float = 0.0
 ## Sideways shift of the picture (frustum offset) so the car can sit beside the setup panel.
 var view_shift: float = 0.0
 var initialized: bool = false
@@ -42,7 +45,7 @@ var _cam_yaw: float = 0.0           # smoothed heading used by the chase camera
 var _chase_back: float = 6.0
 var _chase_up: float = 2.0
 var _chase_side: float = 0.0
-var _look_ahead: float = 12.0
+var _look_ahead: float = 14.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -100,7 +103,9 @@ func set_car_kind(has_driver_model: bool) -> void:
 
 
 func add_shake(amount: float) -> void:
-	shake_amt = minf(0.32, shake_amt + amount)
+	shake_amt = minf(0.12, shake_amt + amount * 0.35)
+	_impact_amp = minf(0.09, maxf(_impact_amp, amount * 0.45))
+	_impact_time = 0.0
 
 
 func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> void:
@@ -108,48 +113,59 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 	var mode := mode_name()
 	var speed_kmh := absf(physics.speed) * 3.6
 	var speed_norm := clampf(speed_kmh / 300.0, 0.0, 1.0)
-	shake_amt = maxf(0.0, shake_amt - dt * 1.4)
+	shake_amt = maxf(0.0, shake_amt - dt * 0.9)
+	_impact_time += dt
+	_impact_amp = maxf(0.0, _impact_amp - dt * 0.14)
+	var jolt_env := _impact_amp * exp(-_impact_time * 7.0)
+	var jolt_x := cos(_impact_time * 19.0) * jolt_env * 0.45
+	var jolt_y := sin(_impact_time * 26.0) * jolt_env
 	var up := Vector3.UP
 	var k := clampf(dt * 8.0, 0.0, 1.0)
 
 	if mode == "Chase" or mode == "Orbit":
-		# Heading: follow the car's nose, leaning toward where it is actually travelling in slides.
+		# Heading: open-wheelers track tightly behind the car's nose so corners feel planted rather than drifty.
 		var travel_yaw := physics.yaw
 		if speed_kmh > 25.0:
 			var vel_yaw := atan2(-physics.vel.x, -physics.vel.z)
-			travel_yaw = physics.yaw + clampf(wrapf(vel_yaw - physics.yaw, -PI, PI), -0.6, 0.6) * 0.5
+			var vel_blend := 0.10 if spec.open_wheel else 0.5
+			travel_yaw = physics.yaw + clampf(wrapf(vel_yaw - physics.yaw, -PI, PI), -0.6, 0.6) * vel_blend
 		if not initialized:
 			_cam_yaw = travel_yaw
 			_chase_back = spec.cam_chase_back
 			_chase_up = spec.cam_chase_height
 			_chase_side = 0.0
 			initialized = true
-		# Turn with the car (its yaw rate) first, then ease the small remaining error. Easing alone lags
-		# behind a turning car by yaw_rate / rate (about 15 degrees in a tight corner), which looks like
-		# the car sliding sideways across the picture.
+		# Turn with the car (its yaw rate) first, then ease the small remaining error.
 		if mode == "Chase":
 			_cam_yaw += physics.yaw_rate * dt
-		_cam_yaw = _cam_yaw + wrapf(travel_yaw - _cam_yaw, -PI, PI) * clampf(dt * (9.0 if mode == "Chase" else 5.5), 0.0, 1.0)
+		var yaw_rate_track := (18.0 if spec.open_wheel else 9.0) if mode == "Chase" else 5.5
+		_cam_yaw = _cam_yaw + wrapf(travel_yaw - _cam_yaw, -PI, PI) * clampf(dt * yaw_rate_track, 0.0, 1.0)
 
 		var fwd := Vector3(-sin(_cam_yaw), 0, -cos(_cam_yaw))
 		var right := Vector3(cos(_cam_yaw), 0, -sin(_cam_yaw))
 		var car_pos := physics.pos
 
 		if mode == "Chase":
-			var want_back := spec.cam_chase_back + speed_norm * 1.4 + clampf(physics.g_long, -1.5, 3.0) * -0.18
-			var want_up := spec.cam_chase_height + speed_norm * 0.15 - clampf(-physics.g_long, 0.0, 3.0) * 0.1
+			# Open-wheelers: a close, low camera right behind the car (like the arcade racers), so the car
+			# fills the picture, stays locked in the middle and the scenery visibly sweeps past in a turn.
+			var near_k := 0.70 if spec.open_wheel else 1.0
+			var low_k := 0.72 if spec.open_wheel else 1.0
+			var want_back := spec.cam_chase_back * near_k + speed_norm * (0.9 if spec.open_wheel else 1.4) + clampf(physics.g_long, -3.5, 3.0) * -0.15
+			var want_up := spec.cam_chase_height * low_k + speed_norm * 0.12 - clampf(-physics.g_long, 0.0, 3.5) * 0.10
+			# Nose-dive: under braking the whole picture nods forward, so you feel the car lean on its front tyres.
+			brake_nod = lerpf(brake_nod, clampf(-physics.g_long, 0.0, 4.5) * float(physics.brake > 0.05), clampf(dt * 9.0, 0.0, 1.0))
 			# Shift sideways a touch on the outside of corners so you can see the apex.
 			var want_side := clampf(physics.g_lat * 0.1, -0.3, 0.3)
 			_chase_back = lerpf(_chase_back, want_back, k)
 			_chase_up = lerpf(_chase_up, want_up, k)
 			_chase_side = lerpf(_chase_side, want_side, k)
-			var vib := speed_norm * speed_norm * 0.01 + shake_amt
-			var pos := car_pos - fwd * _chase_back + right * _chase_side + Vector3(0, _chase_up, 0)
+			var vib := speed_norm * speed_norm * 0.004
+			var pos := car_pos - fwd * _chase_back + right * (_chase_side + jolt_x) + Vector3(0, _chase_up + jolt_y, 0)
 			pos += Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * vib
 			var look := car_pos + fwd * _look_ahead + right * _chase_side * 0.4 + Vector3(0, 0.55, 0)
 			camera.global_position = pos
 			camera.look_at(look, up)
-			smooth_fov = lerpf(smooth_fov, 62.0 + speed_norm * 16.0 + clampf(physics.g_long, 0.0, 2.0) * 1.5, clampf(dt * 6.0, 0.0, 1.0))
+			smooth_fov = lerpf(smooth_fov, 62.0 + speed_norm * 16.0 + clampf(physics.g_long, -2.5, 2.0) * 1.4, clampf(dt * 6.0, 0.0, 1.0))
 		else:
 			orbit_angle += dt * orbit_speed
 			var radius := orbit_radius if orbit_radius > 0.0 else spec.cam_chase_back + 1.4
@@ -203,7 +219,8 @@ func update(dt: float, car: CarModel, physics: VehiclePhysics, time: float) -> v
 				target_fov = 72.0 + speed_norm * 12.0
 
 		var xf := car.body_group.global_transform
-		var rumble := Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * (speed_norm * speed_norm * 0.006 + shake_amt * 0.5) * rumble_k
+		var rumble := Vector3(_rng.randf() - 0.5, _rng.randf() - 0.5, 0) * (speed_norm * speed_norm * 0.003) * rumble_k
+		rumble += Vector3(jolt_x, jolt_y, 0) * (0.65 * rumble_k)
 		camera.global_position = xf * (local_eye + rumble)
 		var up_world := (physics.road_normal if local_up == Vector3.UP else xf.basis * local_up)
 		camera.look_at(xf * local_target, up_world)

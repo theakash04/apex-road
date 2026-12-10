@@ -59,6 +59,8 @@ func build(data: TrackData, start_s: float) -> void:
 		return
 	_add_walls()
 	_add_pit_lane()
+	_add_pit_apron()
+	_add_grid_boxes()
 	_add_gantry()
 
 
@@ -176,13 +178,21 @@ func _add_walls() -> void:
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
 	var idx := PackedInt32Array()
-	var white := Color(0.86, 0.86, 0.84)
-	var red := Color(0.72, 0.08, 0.07)
+	var concrete_a := Color(0.62, 0.63, 0.62)
+	var concrete_b := Color(0.55, 0.56, 0.56)
+	var white := Color(0.78, 0.78, 0.75)
+	var red := Color(0.56, 0.10, 0.09)
 	for side: float in [-1.0, 1.0]:
 		for i in n:
 			if side < 0.0 and (PitLane.has_wall(_rel(i)) or PitLane.has_wall(_rel(i + 1))):
 				continue      # the garages stand there
-			var col := red if floori(float(i) / WALL_BLOCK) % 2 == 0 else white
+			var in_corner := absf(_d.curvature[i]) > KERB_CURVATURE
+			var block := floori(float(i) / WALL_BLOCK) % 2 == 0
+			var col: Color
+			if in_corner:
+				col = red if block else white
+			else:
+				col = concrete_a if block else concrete_b
 			var base := verts.size()
 			var inner_n := Vector3.ZERO
 			for e in 2:
@@ -215,51 +225,110 @@ func _add_walls() -> void:
 
 
 func _add_gantry() -> void:
-	var smp := _d.sample(_start_s)
+	# Distant pedestrian / timing bridge down the main straight (separate from the start-lights rig).
+	var smp := _d.sample(fposmod(_start_s + 130.0, _d.length))
 	var p: Vector2 = smp.pos
 	var root := Node3D.new()
-	root.name = "StartGantry"
+	root.name = "BridgeGantry"
 	root.position = Vector3(p.x, 0.0, p.y)
 	root.rotation.y = smp.yaw
 	add_child(root)
 
 	var steel := StandardMaterial3D.new()
-	steel.albedo_color = Color(0.2, 0.21, 0.24)
-	steel.metallic = 0.6
-	steel.roughness = 0.4
-	var screen := StandardMaterial3D.new()
-	screen.albedo_color = Color(0.05, 0.05, 0.06)
-	screen.emission_enabled = true
-	screen.emission = Color(1.0, 0.18, 0.12)
-	screen.emission_energy_multiplier = 1.6
+	steel.albedo_color = Color(0.22, 0.24, 0.28)
+	steel.metallic = 0.7
+	steel.roughness = 0.38
+	var board := StandardMaterial3D.new()
+	board.albedo_color = Color(0.08, 0.09, 0.12)
+	board.roughness = 0.45
+	var accent := StandardMaterial3D.new()
+	accent.albedo_color = Color(0.10, 0.32, 0.62)
+	accent.roughness = 0.4
 
-	# The span runs from the right-hand barrier across the track and the pit lane to the garage roofs.
 	var right_x := WALL_LAT + 1.4
 	var left_x := -(PitLane.GARAGE_LAT + 0.8)
 	var centre_x := (right_x + left_x) * 0.5
 	var span := right_x - left_x
-	var pillar := MeshInstance3D.new()
-	var pm := BoxMesh.new()
-	pm.size = Vector3(0.6, 7.0, 0.6)
-	pillar.mesh = pm
-	pillar.material_override = steel
-	pillar.position = Vector3(right_x, 3.5, 0.0)
-	root.add_child(pillar)
+	for px in [left_x, right_x]:
+		var pillar := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.45, 7.6, 0.45)
+		pillar.mesh = pm
+		pillar.material_override = steel
+		pillar.position = Vector3(px, 3.8, 0.0)
+		root.add_child(pillar)
 	var beam := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(span + 0.6, 1.3, 0.8)
+	bm.size = Vector3(span + 0.6, 1.5, 1.2)
 	beam.mesh = bm
-	beam.material_override = steel
-	beam.position = Vector3(centre_x, 6.6, 0.0)
+	beam.material_override = board
+	beam.position = Vector3(centre_x, 7.0, 0.0)
 	root.add_child(beam)
-	var strip := MeshInstance3D.new()
-	var sm := BoxMesh.new()
-	sm.size = Vector3(span * 0.8, 0.35, 0.1)
-	strip.mesh = sm
-	strip.material_override = screen
-	strip.position = Vector3(centre_x, 6.6, 0.45)
-	strip.rotation.y = PI  # emissive face looks back at oncoming cars
-	root.add_child(strip)
+	var trim := MeshInstance3D.new()
+	var tm := BoxMesh.new()
+	tm.size = Vector3(span + 0.65, 0.16, 1.26)
+	trim.mesh = tm
+	trim.material_override = accent
+	trim.position = Vector3(centre_x, 6.28, 0.0)
+	root.add_child(trim)
+
+
+## Painted FIA-style blue track-edge run-off apron beside the main straight on the right.
+func _add_pit_apron() -> void:
+	var n := _d.count
+	var apron_mask := PackedByteArray()
+	apron_mask.resize(n)
+	for i in n:
+		var r := _rel(i)
+		if r >= -220.0 and r <= 240.0 and absf(_d.curvature[i]) <= KERB_CURVATURE:
+			apron_mask[i] = 1
+	var blue_mat := StandardMaterial3D.new()
+	blue_mat.albedo_color = Color(0.07, 0.24, 0.48)
+	blue_mat.roughness = 0.78
+	blue_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_add_mesh("PitApron", _ribbon(CircuitWorld.ROAD_HALF - 0.3, CircuitWorld.ROAD_HALF + 2.35, 0.008, apron_mask), blue_mat)
+
+
+## Staggered painted starting grid boxes behind the start/finish line.
+func _add_grid_boxes() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var col := Color(0.76, 0.76, 0.73).srgb_to_linear()
+	for slot in 10:
+		var s := fposmod(_start_s - 12.0 - float(slot) * 8.0, _d.length)
+		var lat := -2.3 if slot % 2 == 0 else 2.3
+		var smp := _d.sample(s)
+		var p: Vector2 = smp.pos
+		var yw: float = smp.yaw
+		var r := Vector2(cos(yw), -sin(yw))
+		var f := Vector2(-sin(yw), -cos(yw))
+		var c := p + r * lat
+		var w := 1.05
+		var t := 0.10
+		var leg := 1.35
+		# Front bar + two side bars forming an open-back U-bracket (car nose sits inside).
+		_grid_bar(st, c + f * 0.5, f, r, t, w * 2.0, col)
+		_grid_bar(st, c + f * (0.5 - leg * 0.5) - r * (w - t * 0.5), f, r, leg, t, col)
+		_grid_bar(st, c + f * (0.5 - leg * 0.5) + r * (w - t * 0.5), f, r, leg, t, col)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.78
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_add_mesh("GridBoxes", st.commit(), mat)
+
+
+func _grid_bar(st: SurfaceTool, c: Vector2, f: Vector2, r: Vector2, len_f: float, wid_r: float, col: Color) -> void:
+	var hf := f * (len_f * 0.5)
+	var hr := r * (wid_r * 0.5)
+	var y := 0.015
+	var p0 := Vector3((c - hf - hr).x, y, (c - hf - hr).y)
+	var p1 := Vector3((c - hf + hr).x, y, (c - hf + hr).y)
+	var p2 := Vector3((c + hf + hr).x, y, (c + hf + hr).y)
+	var p3 := Vector3((c + hf - hr).x, y, (c + hf - hr).y)
+	for v: Vector3 in [p0, p2, p1, p0, p3, p2]:
+		st.set_color(col)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(v)
 
 
 # ---------------------------------------------------------------- pit lane

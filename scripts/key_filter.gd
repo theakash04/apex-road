@@ -7,13 +7,13 @@ extends RefCounted
 ## at low speed), returns to centre quickly on release and reverses even faster so quick
 ## corrections still work. The throttle and brake also ease in and out.
 
-const STEER_RISE := 4.0      # per second, while held (about 0.25 s to full lock)
-const STEER_FALL := 6.5      # per second, back to centre on release
-const STEER_REVERSE := 9.0   # per second, when the opposite key is pressed
-const THROTTLE_RISE := 4.5
-const THROTTLE_FALL := 9.0
-const BRAKE_RISE := 5.0
-const BRAKE_FALL := 10.0
+const STEER_RISE := 7.5      # per second, while held (~0.13 s to full lock)
+const STEER_FALL := 11.5     # per second, back to centre on release
+const STEER_REVERSE := 16.5  # per second, when the opposite key is pressed
+const THROTTLE_RISE := 6.5
+const THROTTLE_FALL := 12.0
+const BRAKE_RISE := 12.0
+const BRAKE_FALL := 16.0
 
 var steer: float = 0.0
 var throttle: float = 0.0
@@ -29,7 +29,7 @@ func reset() -> void:
 ## `target` values are what the keys ask for (-1..1 steer, 0..1 pedals).
 ## `speed_kmh` makes the steering a little slower to build at speed.
 func update(dt: float, target_steer: float, target_throttle: float, target_brake: float, speed_kmh: float) -> void:
-	var speed_scale := lerpf(1.25, 0.8, clampf(speed_kmh / 300.0, 0.0, 1.0))
+	var speed_scale := lerpf(1.25, 0.90, clampf(speed_kmh / 320.0, 0.0, 1.0))
 	if absf(target_steer) < 0.01:
 		steer = move_toward(steer, 0.0, STEER_FALL * dt)
 	elif signf(target_steer) != signf(steer) and absf(steer) > 0.01:

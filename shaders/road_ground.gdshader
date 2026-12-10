@@ -5,11 +5,11 @@ shader_type spatial;
 
 uniform float road_half = 6.6;
 uniform float shoulder_width = 2.4;
-uniform vec3 asphalt_color : source_color = vec3(0.075, 0.078, 0.085);
-uniform vec3 line_color : source_color = vec3(0.9, 0.9, 0.86);
+uniform vec3 asphalt_color : source_color = vec3(0.145, 0.148, 0.155);
+uniform vec3 line_color : source_color = vec3(0.84, 0.84, 0.80);
 uniform vec3 gravel_color : source_color = vec3(0.30, 0.28, 0.25);
-uniform vec3 grass_low : source_color = vec3(0.16, 0.38, 0.18);
-uniform vec3 grass_high : source_color = vec3(0.31, 0.45, 0.22);
+uniform vec3 grass_low : source_color = vec3(0.14, 0.22, 0.11);
+uniform vec3 grass_high : source_color = vec3(0.24, 0.29, 0.14);
 
 varying vec3 wpos;
 

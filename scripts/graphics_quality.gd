@@ -13,29 +13,29 @@ const AUTO := -1
 const NAMES: Array[String] = ["LOW", "MEDIUM", "HIGH", "ULTRA"]
 
 const PRESETS: Array[Dictionary] = [
-	{   # LOW: a half-resolution picture, no shadows or occlusion: playable on an integrated GPU
-		"scale": 0.5, "msaa": 0, "ssao": 0, "glow": false,
+	{   # LOW: half-resolution FSR, no shadows or occlusion: fast on any integrated GPU
+		"scale": 0.55, "msaa": 0, "ssao": 0, "glow": false,
 		"shadows": false, "shadow_size": 1024, "splits": 1, "shadow_dist": 50.0, "soft": 0,
-		"aniso": 2, "detail": 0, "tree_range": 330.0, "stand_range": 520.0, "stand_shadows": false,
+		"aniso": 2, "detail": 0, "tree_range": 340.0, "stand_range": 540.0, "stand_shadows": false,
 		"lamps": 2, "far": 1800.0, "fence": 0,
 	},
-	{   # MEDIUM: two thirds resolution, one cascade of soft sun shadows
-		"scale": 0.67, "msaa": 0, "ssao": 0, "glow": true,
-		"shadows": true, "shadow_size": 2048, "splits": 1, "shadow_dist": 70.0, "soft": 1,
-		"aniso": 4, "detail": 1, "tree_range": 520.0, "stand_range": 800.0, "stand_shadows": false,
+	{   # MEDIUM: 75% FSR, crisp 2-split sun shadows, high FPS on integrated GPUs
+		"scale": 0.75, "msaa": 0, "ssao": 0, "glow": true,
+		"shadows": true, "shadow_size": 2048, "splits": 2, "shadow_dist": 80.0, "soft": 1,
+		"aniso": 4, "detail": 1, "tree_range": 550.0, "stand_range": 850.0, "stand_shadows": false,
 		"lamps": 4, "far": 2400.0, "fence": 1,
 	},
-	{   # HIGH: full resolution, 2x MSAA, ambient occlusion
-		"scale": 1.0, "msaa": 1, "ssao": 1, "glow": true,
-		"shadows": true, "shadow_size": 4096, "splits": 4, "shadow_dist": 110.0, "soft": 2,
-		"aniso": 8, "detail": 2, "tree_range": 800.0, "stand_range": 1200.0, "stand_shadows": false,
-		"lamps": 6, "far": 3000.0, "fence": 2,
+	{   # HIGH: full resolution, 2x MSAA, 2-split shadows (no heavy SSAO so it stays fluid)
+		"scale": 1.0, "msaa": 1, "ssao": 0, "glow": true,
+		"shadows": true, "shadow_size": 2048, "splits": 2, "shadow_dist": 100.0, "soft": 2,
+		"aniso": 8, "detail": 2, "tree_range": 780.0, "stand_range": 1200.0, "stand_shadows": false,
+		"lamps": 6, "far": 2800.0, "fence": 2,
 	},
-	{   # ULTRA: everything on
-		"scale": 1.0, "msaa": 2, "ssao": 2, "glow": true,
-		"shadows": true, "shadow_size": 8192, "splits": 4, "shadow_dist": 140.0, "soft": 3,
-		"aniso": 16, "detail": 2, "tree_range": 1000.0, "stand_range": 1600.0, "stand_shadows": true,
-		"lamps": 10, "far": 3400.0, "fence": 2,
+	{   # ULTRA: full resolution, 2x MSAA, SSAO, 4K 4-split shadows
+		"scale": 1.0, "msaa": 1, "ssao": 1, "glow": true,
+		"shadows": true, "shadow_size": 4096, "splits": 4, "shadow_dist": 130.0, "soft": 2,
+		"aniso": 16, "detail": 2, "tree_range": 950.0, "stand_range": 1500.0, "stand_shadows": true,
+		"lamps": 10, "far": 3200.0, "fence": 2,
 	},
 ]
 

@@ -22,6 +22,7 @@ var _shadow: Decal
 var fx: TyreFx
 var _flame: CPUParticles3D
 var tail_mat: StandardMaterial3D
+var brake_disc_mat: StandardMaterial3D
 var _head_mat: StandardMaterial3D   # (also set by ImportedCarBuilder)
 ## Filled in by OpenWheelBuilder (open-wheel cars only).
 var steering_wheel: Node3D
@@ -208,8 +209,9 @@ func sync_transform(physics: VehiclePhysics) -> void:
 
 
 func update_visuals(physics: VehiclePhysics, dt: float) -> void:
-	# Open-wheelers are stiff and sit on an aero platform, so they pitch and roll far less.
-	var k := 0.4 if spec.open_wheel else 1.0
+	# Open-wheelers are stiff and sit on an aero platform, so they pitch and roll less,
+	# while still showing crisp weight transfer under heavy braking and cornering.
+	var k := 0.85 if spec.open_wheel else 1.0
 	body_group.rotation.x = physics.pitch * k
 	body_group.rotation.z = physics.roll * k
 	body_group.position.y = physics.heave * k
@@ -248,7 +250,13 @@ func update_visuals(physics: VehiclePhysics, dt: float) -> void:
 	_apply_damage(physics)
 
 	var braking := physics.brake > 0.08
-	tail_mat.emission_energy_multiplier = 7.5 if braking else (1.8 if spec.open_wheel else 1.5)
+	tail_mat.emission_energy_multiplier = 8.5 if braking else (1.8 if spec.open_wheel else 1.5)
+	if brake_disc_mat != null:
+		var glow := clampf((physics.brake_temp - 0.14) / 0.85, 0.0, 1.0)
+		if braking and absf(physics.speed) > 12.0:
+			glow = maxf(glow, physics.brake * 0.35)
+		brake_disc_mat.emission_energy_multiplier = glow * 5.0
+		brake_disc_mat.emission = Color(0.92, 0.16, 0.02).lerp(Color(1.0, 0.58, 0.12), glow)
 
 	if steering_wheel != null:
 		steering_wheel.rotation.z = -physics.steer_angle * 2.2

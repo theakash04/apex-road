@@ -122,7 +122,8 @@ func update(physics: VehiclePhysics, xf: Transform3D, dt: float) -> void:
 			if _front[i]:
 				amount = clampf((physics.lock_front - 0.12) * 2.2, 0.0, 1.0)
 			else:
-				amount = clampf((physics.tire_slip - 0.6) * 2.5, 0.0, 1.0)
+				var slip_thresh := 0.88 if physics.spec.open_wheel else 0.6
+				amount = clampf((physics.tire_slip - slip_thresh) * 2.5, 0.0, 1.0)
 		if demo:
 			amount = 0.9
 			moving = true
