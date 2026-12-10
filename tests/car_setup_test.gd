@@ -69,7 +69,7 @@ func _init() -> void:
 	var ids: Array[String] = []
 	for c in CarDatabase.selectable_in("open"):
 		ids.append(c.id)
-	_check(ids == ["ar26", "ar23", "ar10", "ar04"], "four open-wheel cars: %s" % str(ids))
+	_check(ids == ["ar26", "ar23", "ar10", "ar04", "rc13"], "five open-wheel cars: %s" % str(ids))
 	for id in ids:
 		var spec := CarDatabase.by_id(id)
 		var text := (spec.car_name + spec.nickname + spec.subtitle + spec.blurb + spec.era + spec.short_engine).to_lower()

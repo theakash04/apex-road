@@ -86,6 +86,8 @@ extends Resource
 ## Length (m) the model is scaled to, and the names of the model's materials that take the body colour.
 @export var body_length: float = 4.5
 @export var paint_materials: Array = []
+## Wheel meshes of a model whose names do not say front or rear: the names listed here are the rear wheels.
+@export var model_rear_wheels: Array = []
 ## Share of the downforce that loads the front axle (the rest loads the rear). Wing settings move it.
 @export var aero_front_share: float = 0.38
 ## Share of the braking force that goes to the front axle (brake bias).

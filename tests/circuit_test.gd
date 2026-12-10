@@ -67,7 +67,7 @@ func _init() -> void:
 		s -= 3.0
 	_check(not rev.running, "driving over the line backwards does not start a lap")
 
-	for id in ["gt3rs", "ar26", "ar23", "ar10", "ar04"]:
+	for id in ["gt3rs", "ar26", "ar23", "ar10", "ar04", "rc13"]:
 		var spec := CarDatabase.by_id(id)
 		print("== a lap with a look-ahead driver (%s)" % spec.car_name)
 		_drive_lap(world, spec)
@@ -98,7 +98,7 @@ func _circuit_basics(id: String, official_length: float) -> void:
 		worst_k = maxf(worst_k, absf(float(d.sample(s).curvature)))
 		s += 5.0
 	_check(worst_k < 1.0 / 400.0, "the road is straight along the pit lane (tightest radius %.0f m)" % (1.0 / maxf(worst_k, 1e-6)))
-	for car_id in ["ar26", "ar23", "ar10", "ar04"]:
+	for car_id in ["ar26", "ar23", "ar10", "ar04", "rc13"]:
 		var spec := CarDatabase.by_id(car_id)
 		print("== a lap with a look-ahead driver (%s, %s)" % [spec.car_name, id])
 		_drive_lap(world, spec)

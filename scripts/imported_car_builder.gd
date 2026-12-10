@@ -30,7 +30,8 @@ static func build(m: CarModel) -> void:
 	var wheel_src: Array[MeshInstance3D] = []
 	var body_src: Array[MeshInstance3D] = []
 	for mi in meshes:
-		if mi.name.to_lower().contains("wheel"):
+		var lname := mi.name.to_lower()
+		if lname.contains("wheel") or lname.contains("tire") or lname.contains("tyre"):
 			wheel_src.append(mi)
 		else:
 			body_src.append(mi)
@@ -38,6 +39,8 @@ static func build(m: CarModel) -> void:
 	for mi in wheel_src:
 		var xf := _relative(mi, src)
 		var is_front := mi.name.to_lower().contains("front")
+		if not spec.model_rear_wheels.is_empty():
+			is_front = not spec.model_rear_wheels.has(String(mi.name))
 		for part in _split_by_side(mi.mesh, xf):
 			wheels.append({"mesh": part, "xform": xf, "front": is_front})
 
@@ -128,6 +131,38 @@ static func build(m: CarModel) -> void:
 		m.add_wheel(pivot, spin, w.front, centre.x, centre.z - zc)
 
 	# 5. The cockpit: a steering wheel the driver view can see, and a race number on each door.
+	#    An open-wheel model comes with its own cockpit and driver, so it gets neither.
+	if spec.open_wheel:
+		# The race number on each sidepod, where the model's own livery leaves room for it.
+		for side in [-1.0, 1.0]:
+			var num := Label3D.new()
+			num.text = "7"
+			num.font_size = 96
+			num.pixel_size = 0.0034
+			num.modulate = Color(0.05, 0.05, 0.1)
+			num.outline_modulate = Color(1, 1, 1)
+			num.outline_size = 16
+			num.shaded = false
+			num.double_sided = false
+			num.position = Vector3(side * 0.43, 0.42 + lift, spec.cam_cockpit.z + 0.55)
+			num.rotation = Vector3(0, side * PI * 0.5, 0)
+			m.body_group.add_child(num)
+			m.number_labels.append(num)
+		var nose := Label3D.new()
+		nose.text = "7"
+		nose.font_size = 96
+		nose.pixel_size = 0.0034
+		nose.modulate = Color(0.05, 0.05, 0.1)
+		nose.outline_modulate = Color(1, 1, 1)
+		nose.outline_size = 16
+		nose.shaded = false
+		nose.double_sided = false
+		nose.position = Vector3(0.0, 0.40 + lift, -1.55)
+		nose.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+		m.body_group.add_child(nose)
+		m.number_labels.append(nose)
+		src.queue_free()
+		return
 	_add_cockpit(m, body_box, to_car, lift)
 	var half_w := body_box.size.x * 0.5 * s
 	var door_z := spec.cam_cockpit.z + 0.12

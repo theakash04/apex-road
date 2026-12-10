@@ -70,10 +70,10 @@ func _init(p_spec: CarSpec) -> void:
 	body_group = Node3D.new()
 	body_group.name = "BodyGroup"
 	add_child(body_group)
-	if spec.open_wheel:
-		OpenWheelBuilder.build(self)
-	elif spec.model_path != "":
+	if spec.model_path != "":
 		ImportedCarBuilder.build(self)
+	elif spec.open_wheel:
+		OpenWheelBuilder.build(self)
 	else:
 		_build_body()
 		_build_wheels()

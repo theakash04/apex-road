@@ -36,8 +36,8 @@ func _cars() -> void:
 	for c in CarDatabase.selectable_in("gt"):
 		ids.append(c.id)
 	_check(ids == GT_IDS, "three GT cars: %s" % str(ids))
-	_check(CarDatabase.selectable_in("open").size() == 4, "four open-wheel cars")
-	_check(CarDatabase.selectable().size() == 7, "seven cars to choose from in all")
+	_check(CarDatabase.selectable_in("open").size() == 5, "five open-wheel cars")
+	_check(CarDatabase.selectable().size() == 8, "eight cars to choose from in all")
 	for id in GT_IDS:
 		var spec := CarDatabase.by_id(id)
 		_check(spec.series == "gt" and spec.circuit_car and not spec.open_wheel and spec.tyre_model, "%s is a GT circuit car with a tyre model" % id)

@@ -10,6 +10,7 @@ static func all() -> Array[CarSpec]:
 	list.append(_ar23())
 	list.append(_ar10())
 	list.append(_ar04())
+	list.append(_rc13())
 	list.append(_gt_mako())
 	list.append(_gt_lynx())
 	list.append(_gt_bison())
@@ -27,7 +28,7 @@ static func selectable() -> Array[CarSpec]:
 ## The cars of one class: "open" (open-wheel) or "gt".
 static func selectable_in(series: String) -> Array[CarSpec]:
 	var list: Array[CarSpec] = []
-	var ids: Array = ["ar26", "ar23", "ar10", "ar04"] if series == "open" else ["gt_mako", "gt_lynx", "gt_bison"]
+	var ids: Array = ["ar26", "ar23", "ar10", "ar04", "rc13"] if series == "open" else ["gt_mako", "gt_lynx", "gt_bison"]
 	for id: String in ids:
 		list.append(by_id(id))
 	return list
@@ -441,6 +442,25 @@ static func _ar04() -> CarSpec:
 		"pop_intensity": 0.8,
 		"raspy_noise": 0.38,
 	}
+	return s
+
+
+## The RC-13: the AR-04's numbers (V10, 605 kg, no halo) in a downloaded 2000s-era open-wheel body (assets/cars/CREDITS.md).
+static func _rc13() -> CarSpec:
+	var s := _ar04()
+	s.id = "rc13"
+	s.car_name = "RC-13"
+	s.nickname = "CLASSIC"
+	s.era = "2000s  ·  V10  ·  REAL BODY"
+	s.blurb = "A detailed early-2000s open-wheeler with the AR-04's screaming V10 and little downforce: brake early, be gentle on the throttle."
+	s.model_path = "res://assets/cars/racecar_rc13.glb"
+	s.model_rear_wheels = ["tires_004"]
+	s.body_length = 4.5
+	s.paint_materials = []
+	s.track_half = 0.84
+	s.cam_cockpit = Vector3(0.0, 0.95, 0.2)
+	s.cam_tcam = Vector3(0.0, 1.32, 0.5)
+	s.cam_bumper = Vector3(0.0, 0.4, -2.2)
 	return s
 
 
