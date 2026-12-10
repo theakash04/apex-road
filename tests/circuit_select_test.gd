@@ -17,7 +17,7 @@ func _init() -> void:
 
 	print("== catalog")
 	var ids := CircuitCatalog.ids()
-	_check(ids.size() == 3 and ids.has("buddh") and ids.has("spielberg") and ids.has("highway"), "three circuits: %s" % str(ids))
+	_check(ids.size() == 6 and ids.has("buddh") and ids.has("spielberg") and ids.has("highway") and ids.has("monza") and ids.has("barcelona") and ids.has("bahrain"), "six circuits: %s" % str(ids))
 	_check(CircuitCatalog.by_id("nonsense").id == "buddh", "an unknown id falls back to the default circuit")
 	for c in CircuitCatalog.all():
 		_check(FileAccess.file_exists(c.path), "%s data file exists" % c.id)

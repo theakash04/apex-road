@@ -58,6 +58,18 @@ func _init() -> void:
 	_check(r.warnings == 0 and is_equal_approx(r.penalty_seconds, 5.0), "the third warning is a 5 s penalty and the count restarts")
 	_check(msgs.any(func(m: String) -> bool: return m.contains("PENALTY")), "race control announces the penalty")
 
+	print("== track limits switched off (race)")
+	var r_off := _rules(RaceRules.Session.RACE, 3)
+	r_off.track_limits_enabled = false
+	r_off.begin_race(1)
+	var timer_off := LapTimer.new()
+	timer_off.running = true
+	for _i in 4:
+		r_off.update(0.01, car, _proj(0.0, 9.0), timer_off)
+		r_off.update(0.01, car, _proj(0.0, 0.0), timer_off)
+	_check(not r_off.beyond_line and r_off.warnings == 0 and not timer_off.lap_invalid and r_off.penalty_seconds == 0.0,
+		"leaving the track costs nothing: no warning, no deleted lap, no penalty")
+
 	print("== a rotated car is judged wheel by wheel")
 	var r2 := _rules(RaceRules.Session.RACE, 3)
 	r2.begin_race(1)

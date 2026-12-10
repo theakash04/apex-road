@@ -65,7 +65,7 @@ tests/
   pit_lane_test.gd         pit wall / garage barriers, paved lane, a driven pass entry -> box -> exit
   wall_fuzz_test.gd        random wall / pit-wall approaches never end inside a barrier
   circuit_select_test.gd   the circuit catalog, per-circuit records, the setup screen's circuit buttons
-  gt_test.gd               the GT class (downloaded bodies built into cars, a lap each), the Endless Highway, the class choice and per-class records
+  highway_test.gd          the car lineup, the RC-13 downloaded body, the Endless Highway, settings and the track-limits switch
   car_setup_test.gd        the four cars (specs, builds, no real names), car setup effects on the road, saved tune
   race_flow_test.gd        a whole race through Main: finish, DNF (stops, never reverses), practice, restart
   audio_test.gd            engine audio checks (pitch, levels, events, CPU); can write a demo WAV

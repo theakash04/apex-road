@@ -9,11 +9,6 @@ const MAX_NAME := 14
 
 var driver_name: String = "DRIVER"
 var car_id: String = ""
-## The class being played: "open" (open-wheel) or "gt". It follows the car; `pick_series` / `set_car` keep them together.
-var series: String = "open"
-## The car last used in each class, so going back to a class brings its car back.
-var car_open: String = ""
-var car_gt: String = ""
 var compound: int = 1
 var time_idx: int = 0
 var manual: bool = false
@@ -28,6 +23,8 @@ var laps_idx: int = 1
 ## Free-practice options (they only apply in free practice; a race always uses the full rules).
 var free_damage: bool = true
 var free_penalties: bool = true
+## Track limits (white line) are enforced: deleted laps, warnings and +5 s in a race. Off = leave the track freely.
+var track_limits: bool = true
 var free_tyre_wear: bool = true
 ## The circuit to race on (CircuitCatalog id).
 var circuit_id: String = CircuitCatalog.DEFAULT_ID
@@ -58,15 +55,11 @@ const LEGACY_CARS := {"rb22": "ar26", "rb19": "ar23"}
 static func load_saved() -> GameSettings:
 	var s := GameSettings.new()
 	s.car_id = CarDatabase.default_car().id
-	s.car_open = CarDatabase.default_in("open").id
-	s.car_gt = CarDatabase.default_in("gt").id
 	var cf := ConfigFile.new()
 	if cf.load(path) != OK:
 		return s
 	s.driver_name = clean_name(str(cf.get_value("driver", "name", s.driver_name)))
 	s.car_id = str(cf.get_value("setup", "car", s.car_id))
-	s.car_open = str(cf.get_value("setup", "car_open", s.car_open))
-	s.car_gt = str(cf.get_value("setup", "car_gt", s.car_gt))
 	s.compound = clampi(int(cf.get_value("setup", "compound", s.compound)), 0, TyreModel.NAMES.size() - 1)
 	s.time_idx = clampi(int(cf.get_value("setup", "time", s.time_idx)), 0, TimeOfDay.PRESETS.size() - 1)
 	s.manual = bool(cf.get_value("setup", "manual", s.manual))
@@ -77,6 +70,7 @@ static func load_saved() -> GameSettings:
 	s.laps_idx = clampi(int(cf.get_value("setup", "laps", s.laps_idx)), 0, RaceRules.LAP_OPTIONS.size() - 1)
 	s.free_damage = bool(cf.get_value("free", "damage", s.free_damage))
 	s.free_penalties = bool(cf.get_value("free", "penalties", s.free_penalties))
+	s.track_limits = bool(cf.get_value("setup", "track_limits", s.track_limits))
 	s.free_tyre_wear = bool(cf.get_value("free", "tyre_wear", s.free_tyre_wear))
 	s.tune_front_wing = clampi(int(cf.get_value("tune", "front_wing", s.tune_front_wing)), CarSetup.WING_MIN, CarSetup.WING_MAX)
 	s.tune_rear_wing = clampi(int(cf.get_value("tune", "rear_wing", s.tune_rear_wing)), CarSetup.WING_MIN, CarSetup.WING_MAX)
@@ -94,13 +88,6 @@ static func load_saved() -> GameSettings:
 		known = known or c.id == s.car_id
 	if not known:
 		s.car_id = CarDatabase.default_car().id
-	# Each class remembers its own car; a bad or mismatched entry falls back to the class's first car.
-	if CarDatabase.series_of(s.car_open) != "open" or CarDatabase.by_id(s.car_open).id != s.car_open:
-		s.car_open = CarDatabase.default_in("open").id
-	if CarDatabase.series_of(s.car_gt) != "gt" or CarDatabase.by_id(s.car_gt).id != s.car_gt:
-		s.car_gt = CarDatabase.default_in("gt").id
-	s.series = CarDatabase.series_of(s.car_id)
-	s._remember_car()
 	for key in all_keys():
 		var rec := _read_records(cf, key)
 		if key == s.rec_key_now():
@@ -116,8 +103,6 @@ func save() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("driver", "name", driver_name)
 	cf.set_value("setup", "car", car_id)
-	cf.set_value("setup", "car_open", car_open)
-	cf.set_value("setup", "car_gt", car_gt)
 	cf.set_value("setup", "compound", compound)
 	cf.set_value("setup", "time", time_idx)
 	cf.set_value("setup", "manual", manual)
@@ -128,6 +113,7 @@ func save() -> void:
 	cf.set_value("setup", "laps", laps_idx)
 	cf.set_value("free", "damage", free_damage)
 	cf.set_value("free", "penalties", free_penalties)
+	cf.set_value("setup", "track_limits", track_limits)
 	cf.set_value("free", "tyre_wear", free_tyre_wear)
 	cf.set_value("tune", "front_wing", tune_front_wing)
 	cf.set_value("tune", "rear_wing", tune_rear_wing)
@@ -163,28 +149,27 @@ func reset_setup() -> void:
 
 
 ## Records are kept per circuit and per class: open-wheel laps and GT laps are never mixed. The key of the open-wheel
-## records is the circuit id itself (so old saves still load), the GT ones add "_gt".
-static func rec_key(cid: String, ser: String) -> String:
-	return cid if ser == "open" else cid + "_gt"
+## The records key of a circuit: the circuit id itself (so old saves still load).
+static func rec_key(cid: String) -> String:
+	return cid
 
 
 static func all_keys() -> Array[String]:
 	var out: Array[String] = []
 	for cid in CircuitCatalog.ids():
-		out.append(rec_key(cid, "open"))
-		out.append(rec_key(cid, "gt"))
+		out.append(rec_key(cid))
 	return out
 
 
 func rec_key_now() -> String:
-	return rec_key(circuit_id, series)
+	return rec_key(circuit_id)
 
 
 ## Best valid lap on a circuit (-1 = none yet) in the class being played.
 func best_lap_of(id: String) -> float:
 	if id == circuit_id:
 		return best_lap
-	var rec: Dictionary = _other_records.get(rec_key(id, series), {})
+	var rec: Dictionary = _other_records.get(rec_key(id), {})
 	return float(rec.get("lap", -1.0))
 
 
@@ -206,36 +191,15 @@ func switch_circuit(id: String) -> void:
 	id = CircuitCatalog.by_id(id).id
 	if id == circuit_id:
 		return
-	_swap_records(rec_key(id, series))
+	_swap_records(rec_key(id))
 	circuit_id = id
 	if session_locked():
 		session = 1
 
 
-## Choose the class to play ("open" or "gt"): its last car and its records come back.
-func pick_series(ser: String) -> void:
-	ser = "gt" if ser == "gt" else "open"
-	if ser == series:
-		return
-	_swap_records(rec_key(circuit_id, ser))
-	series = ser
-	car_id = car_gt if ser == "gt" else car_open
-
-
-## Choose a car; the class follows it.
+## Choose a car.
 func set_car(id: String) -> void:
-	var ser := CarDatabase.series_of(id)
-	if ser != series:
-		pick_series(ser)
 	car_id = CarDatabase.by_id(id).id
-	_remember_car()
-
-
-func _remember_car() -> void:
-	if series == "gt":
-		car_gt = car_id
-	else:
-		car_open = car_id
 
 
 ## The records section of a key. The first circuit's open-wheel records keep the original section name.
@@ -281,6 +245,12 @@ func damage_on() -> bool:
 
 func penalties_on() -> bool:
 	return not CircuitCatalog.is_open_road(circuit_id) and (session == 0 or free_penalties)
+
+
+## Whether the white line is enforced: the TRACK LIMITS switch on the setup screen decides it in a race.
+## (In free practice the PENALTIES switch covers it.)
+func track_limits_on() -> bool:
+	return session != 0 or track_limits
 
 
 func tyre_wear_on() -> bool:

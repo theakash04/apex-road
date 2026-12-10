@@ -33,12 +33,6 @@ const ACCENT := UiStyle.ACCENT
 const INK := UiStyle.INK
 const DIM := UiStyle.DIM
 
-## The class choice on the title screen: id, name, description.
-const SERIES_CARDS: Array[Array] = [
-	["open", "OPEN-WHEEL", "4 CARS  ·  2004 TO 2026"],
-	["gt", "GT CARS", "3 ROAD-GOING RACE CARS"],
-]
-
 const TYRE_NOTES: Array[String] = [
 	"Most grip, wears out fastest. Heats up quickly.",
 	"Balanced: good grip and a decent stint.",
@@ -51,7 +45,7 @@ const TIME_NOTES: Array[String] = [
 	"Floodlit night race, cool track.",
 ]
 const RULES_NOTES: Array[String] = [
-	"Standing start. Track limits: 3 warnings = +5 s. A wrecked car retires (DNF). Penalties are served standing still in your pit box. Pit lane: 80 km/h limit (+5 s if you speed); repairs and tyres in your box. In 3+ lap races use two tyre compounds or take +20 s.",
+	"Standing start. Track limits (if enforced below): 3 warnings = +5 s. A wrecked car retires (DNF). Penalties are served standing still in your pit box. Pit lane: 80 km/h limit (+5 s if you speed); repairs and tyres in your box. In 3+ lap races use two tyre compounds or take +20 s.",
 	"No lap limit, no retirements. Laps still count and are deleted if you leave the track, unless you switch penalties off below. Pit stop works anywhere you stop.",
 ]
 
@@ -89,6 +83,8 @@ var _cars: Array[CarSpec] = []
 var _car_cards: Array[Button] = []     # the cards on the CARS screen
 var _session_btns: Array[Button] = []
 var _laps_btns: Array[Button] = []
+var _limits_btns: Array[Button] = []
+var _limits_row: VBoxContainer
 var _gfx_buttons: Array[Button] = []
 var _fps_buttons: Array[Button] = []
 var _sound_buttons: Array[Button] = []
@@ -118,9 +114,6 @@ var _track: TrackData
 var _start_s: float = 0.0
 var _title_buttons: Array[Button] = []
 var _title_sub: Label
-var _series_cards: Array[Button] = []   # the class choice on the title screen: open-wheel, GT
-var _cars_heading: Label
-var _cars_sub: Label
 var _focus_after_show: Control
 
 
@@ -535,20 +528,7 @@ func _build_title() -> void:
 	logo.add_child(_label("ROADS", 80, ACCENT, UiStyle.title()))
 	_title_sub = _label("", 16, DIM, UiStyle.bold())
 	left.add_child(_title_sub)
-	left.add_child(_spacer(6))
-	left.add_child(_label("WHAT DO YOU WANT TO DRIVE?", 13, DIM, UiStyle.bold()))
-	var crow := HBoxContainer.new()
-	crow.add_theme_constant_override("separation", 12)
-	left.add_child(crow)
-	for def: Array in SERIES_CARDS:
-		var card := _card_button(214, 78)
-		card.pressed.connect(_on_series.bind(str(def[0])))
-		var cv := _card_content(card, 1)
-		cv.add_child(_ignore(_label(str(def[1]), 26, Color.WHITE, UiStyle.title())))
-		cv.add_child(_ignore(_label(str(def[2]), 13, DIM, UiStyle.bold())))
-		crow.add_child(card)
-		_series_cards.append(card)
-	left.add_child(_spacer(6))
+	left.add_child(_spacer(14))
 
 	var race := _menu_button("RACE", true)
 	race.pressed.connect(func() -> void: _begin_setup(0))
@@ -572,7 +552,7 @@ func _build_title() -> void:
 	var fill := Control.new()
 	fill.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left.add_child(fill)
-	left.add_child(_label("Circuit layout: © OpenStreetMap contributors (ODbL). Textures: Poly Haven (CC0). GT car bodies: Quaternius (CC0). Fonts: Rajdhani, Chakra Petch (OFL).",
+	left.add_child(_label("Circuit layout: © OpenStreetMap contributors (ODbL). Textures: Poly Haven (CC0). Fonts: Rajdhani, Chakra Petch (OFL).",
 		12, Color(1, 1, 1, 0.38), UiStyle.text()))
 	(left.get_child(left.get_child_count() - 1) as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
@@ -628,22 +608,11 @@ func _begin_setup(session: int) -> void:
 	setup_changed.emit()
 
 
-func _on_series(ser: String) -> void:
-	settings.pick_series(ser)
-	settings.save()
-	_refresh_title()
-	_refresh_car_cards()
-	setup_changed.emit()
-
-
 func _refresh_title() -> void:
 	var locked := settings.session_locked()
 	_title_buttons[0].disabled = locked
 	_title_buttons[0].text = "RACE  (NOT ON THIS ROAD)" if locked else "RACE"
-	for i in _series_cards.size():
-		_series_cards[i].set_pressed_no_signal(SERIES_CARDS[i][0] == settings.series)
-	_title_sub.text = "%s  ·  %s" % ["GT RACING" if settings.series == "gt" else "OPEN-WHEEL RACING",
-		str(CircuitCatalog.by_id(settings.circuit_id).name).to_upper()]
+	_title_sub.text = "OPEN-WHEEL RACING  ·  %s" % str(CircuitCatalog.by_id(settings.circuit_id).name).to_upper()
 	var num := "%02d" % settings.driver_number
 	_title_driver.text = "%s   %s" % [num, settings.driver_name]
 	_title_driver.add_theme_color_override("font_color", Color.WHITE)
@@ -787,6 +756,11 @@ func _build_setup() -> void:
 	_rules_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rules_note.custom_minimum_size = Vector2(430, 0)
 	rbox.add_child(_rules_note)
+	# In a race only: free practice has its own PENALTIES switch below, which covers the white line too.
+	_limits_row = VBoxContainer.new()
+	rbox.add_child(_limits_row)
+	_section(_limits_row, "TRACK LIMITS")
+	_limits_btns = _segmented(_limits_row, ["ENFORCED", "OFF"], 0 if settings.track_limits else 1, _on_limits)
 
 	# Free-practice options: only shown in free practice.
 	_free_row = VBoxContainer.new()
@@ -935,6 +909,12 @@ func _on_free(i: int, which: int) -> void:
 	setup_changed.emit()
 
 
+func _on_limits(i: int) -> void:
+	settings.track_limits = i == 0
+	_refresh_setup()
+	setup_changed.emit()
+
+
 func _on_tyre(i: int) -> void:
 	settings.compound = i
 	_refresh_setup()
@@ -971,12 +951,15 @@ func _refresh_setup() -> void:
 	if _session_btns.size() > 0:
 		_session_btns[0].disabled = settings.session_locked()
 	_laps_row.visible = settings.session == 0
+	_limits_row.visible = settings.session == 0
 	_free_row.visible = settings.session == 1
 	var free_vals: Array[bool] = [settings.free_damage, settings.free_penalties, settings.free_tyre_wear]
 	for k in _free_btns.size():
 		for b_i in (_free_btns[k] as Array).size():
 			((_free_btns[k] as Array)[b_i] as Button).set_pressed_no_signal((b_i == 0) == free_vals[k])
 	_rules_note.text = RULES_NOTES[clampi(settings.session, 0, 1)]
+	for i in _limits_btns.size():
+		_limits_btns[i].set_pressed_no_signal((i == 0) == settings.track_limits)
 	_tyre_note.text = TYRE_NOTES[settings.compound]
 	_time_note.text = TIME_NOTES[clampi(settings.time_idx, 0, TIME_NOTES.size() - 1)]
 	_start_btn.text = "START RACE" if settings.session == 0 else "START PRACTICE"
@@ -1188,10 +1171,8 @@ func _pick_circuit(id: String) -> void:
 # ---- cars screen
 
 func _build_cars_screen() -> void:
-	var parts := _build_picker("CHOOSE YOUR CAR", "")
+	var parts := _build_picker("CHOOSE YOUR CAR", "FIVE OPEN-WHEEL CARS FROM DIFFERENT ERAS")
 	_cars_screen = parts[0]
-	_cars_heading = parts[3]
-	_cars_sub = parts[4]
 	var flow: HFlowContainer = parts[1]
 	(parts[2] as Button).pressed.connect(show_setup)
 	var group := ButtonGroup.new()
@@ -1203,14 +1184,7 @@ func _build_cars_screen() -> void:
 
 func _refresh_car_cards() -> void:
 	for i in _car_cards.size():
-		_car_cards[i].visible = _cars[i].series == settings.series
 		_car_cards[i].set_pressed_no_signal(_cars[i].id == settings.car_id)
-	if settings.series == "gt":
-		_cars_heading.text = "CHOOSE YOUR GT CAR"
-		_cars_sub.text = "THREE ROAD-GOING RACE CARS  ·  INVENTED, NOT COPIES OF REAL CARS  ·  BODIES: FREE CC0 MODELS (QUATERNIUS)"
-	else:
-		_cars_heading.text = "CHOOSE YOUR OPEN-WHEEL CAR"
-		_cars_sub.text = "FOUR OPEN-WHEEL CARS FROM DIFFERENT ERAS  ·  INVENTED, NOT COPIES OF REAL CARS"
 
 
 # ---- car setup screen

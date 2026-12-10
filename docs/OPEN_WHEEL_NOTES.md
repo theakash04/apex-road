@@ -338,27 +338,23 @@ backwards to the pit). The camera switches to a slow orbit around the stopped ca
 parking brake is released by `VehiclePhysics.reset`. Test: "a wrecked car retires" in `tests/race_flow_test.gd` (never reverses,
 stays put).
 
-## 8a2g. GT class, downloaded car bodies and the Endless Highway
+## 8a2g. Downloaded car body (RC-13), more circuits and the Endless Highway
 
-**Class choice.** `CarSpec.series` is `"open"` or `"gt"`. The welcome screen has a card for each; `GameSettings.pick_series` / `set_car` keep the
-class, the car and the records together (each class remembers its own last car, `car_open` / `car_gt`; records are per circuit *and* per class, section
-`records_<circuit>_gt` for GT). The car key, the car screen and the garage only show the class being played; `Main._next_car` cycles inside it.
+**GT class removed.** The three invented GT cars, their Quaternius models and the class choice on the title screen were removed; the game is open-wheel only.
+The old placeholder road car `gt3rs` stays in the database for the physics tests.
 
-**GT cars** (`CarDatabase._gt_mako/_gt_lynx/_gt_bison`, invented; physics tuned for this game, six-speed gearboxes, tyre model on, `circuit_car = true` so
-they use the circuit walls and pit rules like the open-wheel cars): AG-3 "Mako" (4.0 L flat-six, 9,000 rpm, RWD, 1,310 kg, most grip), AG-2 "Lynx" (3.0 L
-twin-turbo V6, AWD, 1,420 kg, big mid-range torque), AG-5 "Bison" (6.2 L V8, front-engined, RWD, 1,560 kg, 660 N·m, little grip or downforce). A lap of
-Spielberg with the test driver: about 1:50 to 1:58 (the open-wheel cars: under 1:35). The old placeholder road car `gt3rs` stays in the database for the
-physics tests only.
+**RC-13** (`CarDatabase._rc13`): the AR-04's physics in a downloaded open-wheel body (`assets/cars/racecar_rc13.glb`, personal-use licence, see
+`assets/cars/CREDITS.md`). `ImportedCarBuilder` turns a model into a `CarModel`: it finds the wheel meshes by name (wheel/tire/tyre; `spec.model_rear_wheels`
+names the rear ones when the names do not say), turns the car so the nose points to -Z, scales it to `spec.body_length`, splits a mesh that holds both wheels
+of an axle into two and scales the wheels to the physics radius. Open-wheel models keep their own livery, cockpit and driver (no repaint, no steering wheel);
+race numbers go on both sidepods and the nose. A car with no driver model has no halo, shoulder or rear roll-hoop view (`CameraController.set_car_kind`).
 
-**Downloaded bodies** (`assets/cars/*.glb`, CC0 by Quaternius via Poly Pizza, credits and sources in `assets/cars/CREDITS.md`). Free realistic models that
-are not copies of real cars are very rare: the Sketchfab search has no CC0 car at all, most downloadable cars are real production models (a trademark
-problem for this project, which never uses real car names), and Kenney's Car Kit (also CC0) is a toy-like style. The Quaternius sports cars are low poly
-but fit the look of the game. `ImportedCarBuilder` turns a model into a `CarModel`: it finds the wheel meshes by name, turns the car so the nose
-points to -Z, scales it to `spec.body_length`, splits a mesh that holds both wheels of an axle into two, scales the wheels to the physics radius (so the spin
-matches the road speed), repaints the materials in `spec.paint_materials` with `spec.body_color` (clear-coat), makes the brake lights glow when braking, and
-adds a steering wheel, a dash and a race number on each door. To add another downloaded car: put the .glb in `assets/cars`, add its credit, and add a
-`CarSpec` with `model_path`, `body_length`, `paint_materials` and the wheelbase / track the builder prints for it (see `tests/gt_test.gd`).
-The cars with no driver model have no halo, shoulder or rear roll-hoop camera view (`CameraController.set_car_kind`).
+**Circuits.** `tools/fetch_circuit.js <id>` builds `data/<id>_centerline.json` from OpenStreetMap: it keeps the one-way motor-sport `highway=raceway` ways (no pit
+lane, karting or ruins), searches for the closed loop whose length is nearest the official lap length and rotates it so point 0 is the end of the main straight.
+The pit lane needs the road straight from 230 m before the start line to 290 m after it (`circuit_test` checks it), so Silverstone and Spa-Francorchamps (short pit straights followed by tight corners) were left out.
+
+**Track limits switch** (`GameSettings.track_limits`, `RaceRules.track_limits_enabled`): in a race the setup screen can switch the white line off (no deleted
+laps, warnings or time penalties); pit-lane speeding still counts. In free practice the PENALTIES switch covers it.
 
 **Endless Highway** (`data/open_road_centerline.json`, made by `tools/make_open_road.js`): a closed stadium, two 12 km straights joined by two 1.5 km radius bends
 (33.4 km, tightest radius about 1.4 km), with two slow sine waves of heading on the straights so the road wanders but never turns tightly. The loop is closed,

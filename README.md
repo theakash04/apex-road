@@ -42,12 +42,11 @@ A race is a fixed number of laps from a standing start, against the clock (no ot
   work. A penalty you have not served by the flag is added to your race time.
 * **Pit stop:** stop in the blue pit box in front of your garage and press **1 / 2 / 3** (soft /
   medium / hard) or **P** (next set). Tyres take 2.4 s, repairs about 10 s per 100 % damage.
-* **Three circuits:** pick the circuit with CHANGE CIRCUIT (title screen beside the map, or the setup screen): Buddh (medium), Spielberg (easy: a short lap with few corners and long
-  straights, a good place to learn) or the **Endless Highway**, a free-drive-only road: 33 km of gentle bends through the forest with no barriers or pit lane,
-  which loops back on itself so it never ends (no race there, only free practice). Records are kept per circuit and per class.
-* **GT class:** AG-3 (flat-six, rear-engined, the most grip), AG-2 (twin-turbo V6, all-wheel drive) and AG-5 (front-engined V8 with lots of torque and little grip). Invented cars
-  with the same circuit rules (walls, pit lane, tyres, penalties) and the car setup screen as the open-wheel cars. Their bodies are free CC0 models by Quaternius
-  (credits in `assets/cars/CREDITS.md`).
+* **Six circuits:** pick the circuit with CHANGE CIRCUIT (title screen beside the map, or the setup screen): Buddh (medium), Spielberg (easy: a short lap with few corners and long
+  straights, a good place to learn), Monza (medium: flat-out straights and chicanes), Barcelona-Catalunya (medium: a long start straight and a technical middle), Sakhir (medium: a
+  1 km start straight) or the **Endless Highway**, a free-drive-only road: 33 km of gentle bends through the forest with no barriers or pit lane,
+  which loops back on itself so it never ends (no race there, only free practice). The layouts come from OpenStreetMap (`tools/fetch_circuit.js`). Records are kept per circuit.
+* **Track limits switch:** on the setup screen (race) TRACK LIMITS can be ENFORCED (3 warnings = +5 s, laps are deleted) or OFF.
 * **Free practice options:** car damage, penalties and tyre wear can each be switched off (setup screen).
 * **Tyre rule:** in races of 3+ laps use two different compounds or take +20 s.
 * **Chequered flag:** after the last lap you get the classification (total time = race time + penalties,
@@ -106,7 +105,7 @@ Y camera, Back reset.
 | `scripts/graphics_quality.gd` | LOW / MEDIUM / HIGH / ULTRA presets, AUTO | `GraphicsQuality` |
 | `scripts/perf_overlay.gd` | FPS counter (F3) | `PerfOverlay` |
 | `scripts/input_manager.gd` | Keyboard + gamepad | `InputManager` |
-| `scripts/car_model.gd`, `open_wheel_builder.gd`, `imported_car_builder.gd` | Car body: the open-wheel cars are built in code; the GT cars are downloaded .glb models (`assets/cars`) turned into drivable cars (wheels split off, resized, painted) | `CarModel` |
+| `scripts/car_model.gd`, `open_wheel_builder.gd`, `imported_car_builder.gd` | Car body: the open-wheel cars are built in code; the RC-13 is a downloaded .glb model (`assets/cars`) turned into a drivable car (wheels split off, resized) | `CarModel` |
 | `scripts/tyre_model.gd` | Open-wheel tyres: compound, temperature window, wear, lock-ups | n/a |
 | `scripts/race_start.gd` | Grid start: warm-up, five red lights, green, reaction time | n/a |
 | `scripts/time_of_day.gd`, `street_lights.gd`, `shaders/apex_sky.gdshader` | Four times of day, sky, street lamps | `TIME_PRESETS` |

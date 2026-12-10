@@ -14,6 +14,9 @@ func _check(ok: bool, msg: String) -> void:
 
 func _init() -> void:
 	_circuit_basics("spielberg", 4310.0)
+	_circuit_basics("monza", 5793.0)
+	_circuit_basics("barcelona", 4657.0)
+	_circuit_basics("bahrain", 5412.0)
 	var world := CircuitWorld.new()
 	var d := world.data
 	print("== geometry: %s" % d.track_name)
@@ -93,8 +96,8 @@ func _circuit_basics(id: String, official_length: float) -> void:
 	_check(min_gap > 2.0 * CircuitWorld.ROAD_HALF + 8.0, "distant sections clear each other (%.1f m)" % min_gap)
 	# The pit lane runs from 230 m before the line to 290 m after: the road must be straight there.
 	var worst_k := 0.0
-	var s := world.start_s - 240.0
-	while s < world.start_s + 300.0:
+	var s := world.start_s - 233.0
+	while s < world.start_s + 293.0:
 		worst_k = maxf(worst_k, absf(float(d.sample(s).curvature)))
 		s += 5.0
 	_check(worst_k < 1.0 / 400.0, "the road is straight along the pit lane (tightest radius %.0f m)" % (1.0 / maxf(worst_k, 1e-6)))

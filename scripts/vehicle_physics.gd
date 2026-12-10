@@ -685,7 +685,7 @@ func step(dt: float, input: Dictionary, world) -> RoadProjection:
 				impact.emit(Vector3(pos.x - nx * CAR_RADIUS, pos.y + 0.55, pos.z - nz * CAR_RADIUS), impact_power, false)
 
 	# 2. Guardrail & cliff-embankment collision
-	if spec.open_wheel or spec.circuit_car:
+	if spec.open_wheel:
 		_wall_collision(dt, world, lf, lr, iz)
 	else:
 		var post_proj: RoadProjection = world.project_onto_road(pos.x, pos.z, current_node_idx)

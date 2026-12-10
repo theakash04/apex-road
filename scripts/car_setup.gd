@@ -52,7 +52,7 @@ func clamp_values() -> void:
 func apply(spec: CarSpec) -> CarSpec:
 	clamp_values()
 	var out: CarSpec = spec.duplicate()
-	if not (spec.open_wheel or spec.circuit_car):
+	if not spec.open_wheel:
 		return out
 	var wing := float(front_wing + rear_wing) * 0.5
 	out.downforce = spec.downforce * (1.0 + DOWNFORCE_PER_STEP * wing)

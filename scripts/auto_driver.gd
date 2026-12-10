@@ -34,9 +34,10 @@ func drive(phys: VehiclePhysics, world: CircuitWorld) -> Dictionary:
 	var vmax := v_cap
 	if phys.spec.open_wheel:
 		# Open-wheel grip grows with speed (downforce), so the corner budget does too.
+		var grip := clampf(phys.spec.grip_rear / 2.05, 0.8, 1.05)   # the older cars have less grip to spend
 		for a in range(0, look, 8):
 			var k := absf(d.sample(proj.s + a)["curvature"] as float)
-			var v_corner := sqrt((12.0 + 0.26 * v) / maxf(k, 1e-4))
+			var v_corner := sqrt((12.0 + 0.26 * v) * grip / maxf(k, 1e-4))
 			vmax = minf(vmax, sqrt(v_corner * v_corner + 2.0 * 13.0 * float(a)))
 	else:
 		# The road cars keep the original port's rule: slow for the tightest corner in the stretch ahead.

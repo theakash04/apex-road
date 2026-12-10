@@ -484,7 +484,9 @@ func _draw_race_chips(o: Vector2) -> void:
 	var r := Rect2(o - Vector2(4, 0), Vector2(256, 56))
 	_panel(r)
 	_txt("TRACK LIMITS", o + Vector2(8, 20), 13, UiStyle.DIM, UiStyle.text())
-	for i in RaceRules.STRIKES_PER_PENALTY:
+	if not rules.track_limits_enabled:
+		_txt("OFF", o + Vector2(160.0, 20.0), 14, UiStyle.DIM, UiStyle.bold())
+	for i in (RaceRules.STRIKES_PER_PENALTY if rules.track_limits_enabled else 0):
 		var c := o + Vector2(160.0 + float(i) * 22.0, 15.0)
 		var lit := i < rules.warnings
 		_canvas.draw_circle(c, 7.0, UiStyle.AMBER if lit else Color(1, 1, 1, 0.12))

@@ -342,7 +342,7 @@ func _spawn_car(spec: CarSpec) -> void:
 
 ## Switch to the next car and put it on the grid.
 func _next_car() -> void:
-	var cars := CarDatabase.selectable_in(_settings.series)
+	var cars := CarDatabase.selectable()
 	var at := 0
 	for i in cars.size():
 		if cars[i].id == _physics.spec.id:
@@ -724,6 +724,7 @@ func _apply_settings_to_car() -> void:
 func _apply_free_options() -> void:
 	_physics.damage_enabled = _settings.damage_on()
 	_rules.penalties_enabled = _settings.penalties_on()
+	_rules.track_limits_enabled = _settings.track_limits_on()
 	if _physics.tyres != null:
 		_physics.tyres.wear_enabled = _settings.tyre_wear_on()
 

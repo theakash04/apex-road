@@ -94,6 +94,8 @@ var pit_enabled: bool = true
 var in_pit_box: bool = false
 ## Free practice can turn penalties off: no warnings, no deleted laps, no time penalties.
 var penalties_enabled: bool = true
+## Off: leaving the track costs nothing (no deleted laps, no warnings, no time penalty). Pit-lane speeding still counts.
+var track_limits_enabled: bool = true
 var in_pit_lane: bool = false          # on the pit-lane tarmac (entry road to exit road)
 var pit_speeding: bool = false         # over the limit right now
 var pit_lane_visits: int = 0
@@ -208,7 +210,7 @@ func update(dt: float, p: VehiclePhysics, proj: RoadProjection, timer: LapTimer)
 		_check_pit_lane(p, proj)
 	if phase == Phase.RACING:
 		race_time += dt
-		if penalties_enabled:
+		if penalties_enabled and track_limits_enabled:
 			_check_track_limits(p, proj, timer)
 		else:
 			beyond_line = false

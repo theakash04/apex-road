@@ -77,10 +77,6 @@ extends Resource
 @export var shift_light_start: float = 0.82
 ## Open-wheeler: the model builder draws open wheels and the HUD shows a LED bar.
 @export var open_wheel: bool = false
-## Which class the car belongs to: "open" (open-wheel) or "gt" (road-going race cars). The first screen chooses one.
-@export var series: String = "open"
-## A car that races on the circuits (walls, pit lane, tyre rules) but is not an open-wheeler: the GT cars.
-@export var circuit_car: bool = false
 ## A downloaded 3D model (a .glb under assets/cars) used instead of the built-in body; see ImportedCarBuilder.
 @export var model_path: String = ""
 ## Length (m) the model is scaled to, and the names of the model's materials that take the body colour.

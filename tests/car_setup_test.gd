@@ -67,7 +67,7 @@ func _init() -> void:
 
 	print("== the cars")
 	var ids: Array[String] = []
-	for c in CarDatabase.selectable_in("open"):
+	for c in CarDatabase.selectable():
 		ids.append(c.id)
 	_check(ids == ["ar26", "ar23", "ar10", "ar04", "rc13"], "five open-wheel cars: %s" % str(ids))
 	for id in ids:
